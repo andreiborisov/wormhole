@@ -23,6 +23,14 @@
     state: present
     recreate: always
 
+- name: Restart amneziawg-link
+  community.docker.docker_compose_v2:
+    project_src: '{{ deploy_dir }}'
+    services:
+      - amneziawg-link
+    state: present
+    recreate: always
+
 - name: Update grub
   ansible.builtin.command: update-grub
   changed_when: true

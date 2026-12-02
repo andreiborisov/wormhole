@@ -176,6 +176,45 @@ On a single-vCPU node, the userspace data path (amneziawg-go, the sing-box TUN, 
 
 Every node also sets `net.core.rmem_default` to 2 MiB. sing-box's Hysteria2 outbound never sizes its socket, and the kernel's 208 KB overflowed on ordinary bursts.
 
+### Port forwarding
+
+A port forward opens ports on a node and DNATs them to an AmneziaWG device, typically a router with a LAN host listening behind it (a torrent client behind CGNAT, say). Each entry goes under the host that opens the port:
+
+```yaml
+ru:
+  port_forwards:
+    - user: andrei
+      device: slate # an AWG device of that user
+      ports: [51413] # same port on the device; ranges like '6881-6889' work too
+      # protocols: [tcp, udp] # default
+      # via: ru               # node the device's tunnel enters; default: this host
+      # policy: direct        # the device's direct (auto/direct) or full (strict/full) key
+      # exit: fr              # that key's exit; required when the via node has several peers
+```
+
+- **One hop** (`via` is this host): the DNAT goes straight to the device's tunnel IP on `awg-in`.
+- **Two hops** (`via` is another node): this node reaches the device over a [node link](#node-links) to the node its tunnel enters. Any mix works at the same time, for example ru forwarding to a device on ru, fr forwarding to that same device through ru, and ru forwarding to a device that enters fr.
+- Replies leave the way the connection came in: out this node's WAN for one hop, back over the link for two. Peers keep their real source addresses (nothing is SNATed); torrent clients refuse many connections from one address. While a link is down, traffic for it is dropped rather than sent out a WAN.
+- Only AmneziaWG devices can be targets. WireGuard and VLESS clients end inside sing-box and have no kernel address.
+- Outbound traffic doesn't change, so the node a tracker sees is decided by the usual routing: `direct` and unmatched destinations leave from the entry node; `include` destinations, and everything under the full policy, from the exit peer. Put the forward on the node the tracker shows. The playbook warns when a forward's node is neither the device's entry nor its exit.
+- On the router, forward the same port from the tunnel's firewall zone to the LAN host, and make sure the router sends that host's replies back through the tunnel. A device-based VPN policy does; a domain-based one may send them out the ISP instead.
+- The playbook refuses ports that overlap another forward or one of the node's own (ssh, AmneziaWG, WireGuard, Hysteria2, VLESS, the TCP redirect, node links), and reserves forwarded and link ports from the kernel's ephemeral range (`net.ipv4.ip_local_reserved_ports`) so no local socket takes them.
+- On single-vCPU dev nodes a forward moved 512 Mbit/s over one hop and 414 Mbit/s over two, with the entry node about half busy either way. Cap a seeding client's upload so it leaves room for everyone else on the node.
+
+### Node links
+
+Node links are point-to-point AmneziaWG interfaces (`link-<peer>`) between pairs of nodes: a routed path that two-hop port forwards use, and that later features (advertised subnets, access between users' networks, AWG as an inter-node transport) can reuse. A pair gets a link when a port forward needs it, or when either host lists the other:
+
+```yaml
+fr:
+  links: [ru] # keep a link even when no feature needs it
+```
+
+- `scripts/assign_vpn_addresses.mjs links` gives each pair a /31 from `awg_link.pool` (`172.19.128.0/17`), one UDP port from `awg_link.port_base` that both ends listen on, and an id used as its fwmark, routing table and rule preference. Both ends use the group `awg` obfuscation; the playbook fails if they differ.
+- A link carries arbitrary source addresses (`AllowedIPs = 0.0.0.0/0`, `Table = off`), so each pair needs its own interface. Links run in their own container, `amneziawg-link`, so adding or removing one never restarts client tunnels.
+- The router container keeps the links' rules and routes from `router/routing`, rendered per node: per link, `fwmark <id> lookup <id>` and a table with a default route over the link and a fail-closed `unreachable` behind it. It removes wormhole-managed rules and routes that are no longer listed.
+- Link ports are not 443. Dev links from ru to fr and nl came up without trouble; if TSPU starts blocking them, move `awg_link.port_base`.
+
 ## 🗂️ Structure
 
 ```
@@ -197,7 +236,8 @@ rules/
 
 scripts/
   compose_rules.mjs             # profile → include/direct/hop/always_direct; writes sing-box JSON
-  assign_vpn_addresses.mjs      # deterministic AWG/WG subnets, client IPs, FakeIP slices
+  assign_vpn_addresses.mjs      # deterministic AWG/WG subnets, client IPs, FakeIP slices, node links
+  port_forwards.mjs             # validate port forwards, resolve them to device tunnel IPs
   pack_user_configs.mjs         # AES-256 zip per user config tree
   check_site.mjs                # client-vantage miniooni probe
   extract_rules_to_txt.mjs      # flatten paths to GL.iNet include + always-direct txt
@@ -226,6 +266,8 @@ ansible/
     tasks/assign-vpn-subnets.yml # Localhost Node allocator for AWG/WG and FakeIP
     tasks/expand-vpn-users.yml  # user_devices × users → vpn_clients
     tasks/compose-rules.yml     # Localhost Node compose for this host
+    tasks/links.yml             # Node link pairs, allocation, link keys
+    tasks/port-forwards.yml     # Resolve this host's port forwards
     tasks/reboot.yml            # Serial reboot when kernel parameters are pending
     templates/sing-box/         # Jinja2 config template
 ```

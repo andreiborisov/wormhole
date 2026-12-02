@@ -28,6 +28,15 @@
   tags:
     - always
 
+- name: Allocate node links
+  ansible.builtin.include_tasks:
+    file: links.yml
+    apply:
+      tags:
+        - always
+  tags:
+    - always
+
 # ── Kernel modules ────────────────────────────────────────────────────────────
 
 - name: Install linux-modules-extra
@@ -232,6 +241,7 @@
     - '{{ deploy_dir }}/sing-box/data'
     - '{{ deploy_dir }}/sing-box/tls'
     - '{{ deploy_dir }}/amneziawg'
+    - '{{ deploy_dir }}/amneziawg-link'
     - '{{ deploy_dir }}/router/nftables'
 
 # ── AWG server key pair ───────────────────────────────────────────────────────
@@ -322,6 +332,48 @@
   tags:
     - client-configs
 
+- name: Resolve port forwards
+  ansible.builtin.include_tasks:
+    file: port-forwards.yml
+    apply:
+      tags:
+        - client-configs
+  tags:
+    - client-configs
+
+# Keep the kernel from handing these ports to a local socket (Tailscale and
+# sing-box bind random ones): a forwarded port would DNAT that socket's
+# traffic away, and a taken link port would stop the link from starting.
+# Separate from the sysctls above so it never restarts sing-box.
+- name: Collect forwarded and node link ports
+  ansible.builtin.set_fact:
+    wormhole_reserved_ports: >-
+      {{ ((port_forwards | map(attribute='ports') | flatten | map('string') | map('trim') | list)
+          + (awg_links | map(attribute='port') | map('string') | list)) | unique | list }}
+
+- name: Reserve forwarded and node link ports
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_local_reserved_ports
+    value: "{{ wormhole_reserved_ports | join(',') }}"
+    sysctl_file: /etc/sysctl.d/99-wormhole.conf
+    reload: true
+  when: wormhole_reserved_ports | length > 0
+
+- name: Stop reserving ports once no forward or link needs them
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_local_reserved_ports
+    state: absent
+    sysctl_file: /etc/sysctl.d/99-wormhole.conf
+    reload: false
+  register: _reserved_ports_dropped
+  when: wormhole_reserved_ports | length == 0
+
+# The sysctl module refuses a blank value, so clear the running one here,
+# and only when the line just removed was ours.
+- name: Release the ports of removed forwards and links
+  ansible.builtin.command: sysctl -w net.ipv4.ip_local_reserved_ports=
+  when: _reserved_ports_dropped is changed
+
 
 # ── Config files ──────────────────────────────────────────────────────────────
 
@@ -353,6 +405,41 @@
   tags:
     - client-configs
 
+- name: Deploy node link entrypoint
+  ansible.builtin.template:
+    src: amneziawg/link-entrypoint.fish
+    dest: '{{ deploy_dir }}/amneziawg-link/docker-entrypoint.fish'
+    mode: '0755'
+  notify: Restart amneziawg-link
+
+- name: Find node link configs
+  ansible.builtin.find:
+    paths: '{{ deploy_dir }}/amneziawg-link'
+    patterns: 'link-*.conf'
+  register: _link_confs
+
+- name: Remove configs of node links that are gone
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: absent
+  loop: "{{ _link_confs.files | rejectattr('path', 'in', _wanted) | list }}"
+  loop_control:
+    label: '{{ item.path }}'
+  vars:
+    _wanted: "{{ awg_links | map(attribute='name') | map('regex_replace', '^(.+)$', deploy_dir ~ '/amneziawg-link/\\1.conf') | list }}"
+  notify: Restart amneziawg-link
+
+- name: Deploy node link configs
+  ansible.builtin.template:
+    src: amneziawg/link.conf.j2
+    dest: '{{ deploy_dir }}/amneziawg-link/{{ link.name }}.conf'
+    mode: '0600'
+  loop: '{{ awg_links }}'
+  loop_control:
+    loop_var: link
+    label: '{{ link.name }}'
+  notify: Restart amneziawg-link
+
 - name: Deploy router Dockerfile
   ansible.builtin.template:
     src: router/Dockerfile
@@ -371,6 +458,16 @@
   ansible.builtin.template:
     src: router/nftables/ruleset.nft.j2
     dest: '{{ deploy_dir }}/router/nftables/ruleset.nft'
+    mode: '0644'
+  notify: Restart router
+
+# The router container reads it on every full sync, but Docker bind-mounts
+# the file by inode and the template replaces it, so a change still needs
+# the container recreated.
+- name: Deploy router routing state
+  ansible.builtin.template:
+    src: router/routing.j2
+    dest: '{{ deploy_dir }}/router/routing'
     mode: '0644'
   notify: Restart router
 

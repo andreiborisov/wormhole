@@ -18,6 +18,12 @@ all:
         - example
       vless:
         domain: 'www.cloudflare.com'
+      # Open ports on this node and DNAT them to an AWG device (README "Port
+      # forwarding"). One hop: the device's tunnel enters this node.
+      # port_forwards:
+      #   - user: example
+      #     device: phone
+      #     ports: [51413]
     de-1:
       ansible_host: 203.0.113.20
       ansible_user: root
@@ -32,3 +38,10 @@ all:
         - 'ru-1'
       users:
         - example
+      # Two hops: the device's tunnel enters ru-1, and de-1 reaches it over
+      # the ru-1 <-> de-1 node link this entry creates.
+      # port_forwards:
+      #   - user: example
+      #     device: phone
+      #     via: ru-1
+      #     ports: [51413]

@@ -51,6 +51,34 @@ hysteria2:
   down_mbps: 0
 awg:
   port: 51820
+# Node links: one point-to-point AmneziaWG interface (link-<peer>) per pair
+# of linked nodes, in the amneziawg-link container. Pairs come from `links`
+# and from port forwards whose device enters another node. Each pair gets a
+# /31 from pool, one UDP port both ends listen on, and an id used as its
+# fwmark, routing table and rule preference (ids stay clear of the AWG
+# divert's 100). The router container tags the routes it installs with
+# route_proto so it can remove ones no longer wanted.
+awg_link:
+  pool: '172.19.128.0/17'
+  port_base: 51900
+  port_count: 100
+  id_base: 200
+  id_count: 100
+  route_proto: 245
+# Extra node links this host keeps (peer host names), on top of the ones its
+# port forwards need.
+links: []
+# Ports this host opens and DNATs to a device's tunnel IP, either on this
+# host's awg-in (one hop) or across the node link to the node the device's
+# tunnel enters (`via`). See README "Port forwarding".
+#   - user: andrei
+#     device: slate
+#     ports: [51413]          # same port on the device; '6881-6889' ranges
+#     protocols: [tcp, udp]   # default
+#     via: ru                 # default: this host
+#     policy: direct          # default; or full
+#     exit: eu                # default: the via node's only peer
+port_forwards: []
 wg:
   port: 51822
 vless:

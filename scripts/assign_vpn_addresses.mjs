@@ -5,6 +5,7 @@
  *   node scripts/assign_vpn_addresses.mjs subnets < payload.json
  *   node scripts/assign_vpn_addresses.mjs client-ips < payload.json
  *   node scripts/assign_vpn_addresses.mjs fakeip < payload.json
+ *   node scripts/assign_vpn_addresses.mjs links < payload.json
  *   node scripts/assign_vpn_addresses.mjs --self-check
  *
  * Subnet seed: "{inventory}|{hostname}|{kind}"
@@ -13,6 +14,10 @@
  * share the other; extra paths reuse the same IP)
  * FakeIP: unique inventory `rules.profile` names, sorted, equal CIDR slices
  * of 198.18.0.0/15 and fc00::/18 (next power of two; leftover slices unused)
+ * Node link seed: "{inventory}|{a}|{b}|link" with a < b. Each pair gets a /31
+ * from 172.19.128.0/17, one UDP port both ends listen on, and an id used as
+ * its fwmark, routing table and rule preference. All three are unique across
+ * the inventory; collisions probe forward in sorted-pair order.
  */
 import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -23,6 +28,13 @@ export const DEFAULT_PREFIX = 24
 export const DEFAULT_KINDS = ['awg', 'wg']
 export const FAKEIP_INET4_POOL = '198.18.0.0/15'
 export const FAKEIP_INET6_POOL = 'fc00::/18'
+// Inside INTERNAL_RESERVED 172.19.0.0/16, so client subnets never overlap it;
+// the sing-box TUN /30 sits in 172.19.10.0/24, below this pool.
+export const DEFAULT_LINK_POOL = '172.19.128.0/17'
+export const DEFAULT_LINK_PORT_BASE = 51900
+export const DEFAULT_LINK_PORT_COUNT = 100
+export const DEFAULT_LINK_ID_BASE = 200
+export const DEFAULT_LINK_ID_COUNT = 100
 
 /** Always skipped, even if the inventory reserved list is empty. */
 export const INTERNAL_RESERVED = [
@@ -429,6 +441,121 @@ export function assignClientIps(input) {
   }
 }
 
+function linkNodeName(name, label) {
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new Error(`${label} must be a non-empty host name`)
+  }
+  if (name.includes('|')) throw new Error(`${label} must not contain "|"`)
+  return name.trim()
+}
+
+/** Validate [a, b] pairs, order each pair, drop duplicates, sort the list. */
+export function normalizeLinkPairs(pairs) {
+  if (!Array.isArray(pairs)) throw new Error('pairs must be an array')
+  const seen = new Map()
+  pairs.forEach((pair, index) => {
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw new Error(`pair ${index} must be [host, host]`)
+    }
+    const a = linkNodeName(pair[0], `pair ${index} first host`)
+    const b = linkNodeName(pair[1], `pair ${index} second host`)
+    if (a === b) throw new Error(`pair ${index} links ${a} to itself`)
+    const ordered = a < b ? [a, b] : [b, a]
+    seen.set(ordered.join('|'), ordered)
+  })
+  return [...seen.keys()].sort().map((key) => seen.get(key))
+}
+
+function positiveInteger(value, fallback, label) {
+  const n = Number(value ?? fallback)
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`${label} must be a positive integer, got ${value}`)
+  }
+  return n
+}
+
+/** First index from start (wrapping) not in taken; marks it taken. */
+function probeSlot(start, count, taken, label) {
+  for (let i = 0; i < count; i++) {
+    const slot = (start + i) % count
+    if (!taken.has(slot)) {
+      taken.add(slot)
+      return slot
+    }
+  }
+  throw new Error(`no free ${label} left`)
+}
+
+export function assignLinks(input) {
+  const inventory = input?.inventory
+  if (!inventory) throw new Error('inventory is required')
+  const pool = parseCidr(input.pool || DEFAULT_LINK_POOL)
+  if (pool.prefix > 31) throw new Error(`link pool ${pool.cidr} is too small`)
+  const portBase = positiveInteger(
+    input.port_base,
+    DEFAULT_LINK_PORT_BASE,
+    'port_base',
+  )
+  const portCount = positiveInteger(
+    input.port_count,
+    DEFAULT_LINK_PORT_COUNT,
+    'port_count',
+  )
+  if (portBase + portCount - 1 > 65535) {
+    throw new Error(`link ports ${portBase}+${portCount} exceed 65535`)
+  }
+  const idBase = positiveInteger(input.id_base, DEFAULT_LINK_ID_BASE, 'id_base')
+  const idCount = positiveInteger(
+    input.id_count,
+    DEFAULT_LINK_ID_COUNT,
+    'id_count',
+  )
+  // Ids double as rule preferences, which stop at 32765 (main is 32766).
+  if (idBase + idCount - 1 > 32765) {
+    throw new Error(`link ids ${idBase}+${idCount} exceed 32765`)
+  }
+
+  const pairs = normalizeLinkPairs(input.pairs || [])
+  const slotCount = pool.size / 2
+  const taken = { slot: new Set(), port: new Set(), id: new Set() }
+  const links = pairs.map(([a, b]) => {
+    const seed = `${inventory}|${a}|${b}|link`
+    const slot = probeSlot(
+      Number(digest(seed) % BigInt(slotCount)),
+      slotCount,
+      taken.slot,
+      `/31 in ${pool.cidr}`,
+    )
+    const port =
+      portBase +
+      probeSlot(
+        Number(digest(`${seed}|port`) % BigInt(portCount)),
+        portCount,
+        taken.port,
+        'link port',
+      )
+    const id =
+      idBase +
+      probeSlot(
+        Number(digest(`${seed}|id`) % BigInt(idCount)),
+        idCount,
+        taken.id,
+        'link id',
+      )
+    const network = (pool.network + slot * 2) >>> 0
+    return {
+      a,
+      b,
+      cidr: `${formatIpv4(network)}/31`,
+      a_ip: formatIpv4(network),
+      b_ip: formatIpv4(network + 1),
+      port,
+      id,
+    }
+  })
+  return { links }
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error(`self-check failed: ${message}`)
 }
@@ -632,6 +759,102 @@ export function selfCheck() {
     fakeipOverflowFailed,
     'too many FakeIP slices for a tiny pool must fail',
   )
+
+  const linked = assignLinks({
+    inventory: 'development',
+    pairs: [
+      ['ru', 'fr'],
+      ['nl', 'ru'],
+    ],
+  })
+  const linkedAgain = assignLinks({
+    inventory: 'development',
+    pairs: [
+      ['ru', 'nl'],
+      ['fr', 'ru'],
+      ['ru', 'fr'],
+    ],
+  })
+  assert(
+    JSON.stringify(linked) === JSON.stringify(linkedAgain),
+    'links ignore pair order, orientation and duplicates',
+  )
+  assert(linked.links.length === 2, 'two distinct pairs make two links')
+  assert(
+    linked.links[0].a === 'fr' && linked.links[0].b === 'ru',
+    'link ends are sorted and links are listed in pair order',
+  )
+  const linkPool = parseCidr(DEFAULT_LINK_POOL)
+  for (const link of linked.links) {
+    const net = parseCidr(link.cidr)
+    assert(net.prefix === 31, `${link.cidr} must be a /31`)
+    assert(cidrsOverlap(net, linkPool), `${link.cidr} must be in the pool`)
+    assert(
+      parseIpv4(link.b_ip) === parseIpv4(link.a_ip) + 1 &&
+        parseIpv4(link.a_ip) === net.network,
+      `${link.cidr} ends are its two addresses`,
+    )
+    assert(
+      link.port >= DEFAULT_LINK_PORT_BASE &&
+        link.port < DEFAULT_LINK_PORT_BASE + DEFAULT_LINK_PORT_COUNT,
+      `link port ${link.port} out of range`,
+    )
+    assert(
+      link.id >= DEFAULT_LINK_ID_BASE &&
+        link.id < DEFAULT_LINK_ID_BASE + DEFAULT_LINK_ID_COUNT,
+      `link id ${link.id} out of range`,
+    )
+  }
+  for (const field of ['cidr', 'port', 'id']) {
+    const values = new Set(linked.links.map((l) => l[field]))
+    assert(values.size === linked.links.length, `link ${field}s must differ`)
+  }
+  assert(
+    !cidrsOverlap(parseCidr('172.19.10.0/30'), linkPool),
+    'link pool must not overlap the sing-box TUN',
+  )
+
+  const crowded = assignLinks({
+    inventory: 'development',
+    pairs: [
+      ['a', 'b'],
+      ['a', 'c'],
+      ['b', 'c'],
+    ],
+    pool: '172.19.128.0/29',
+    port_count: 3,
+    id_count: 3,
+  })
+  for (const field of ['cidr', 'port', 'id']) {
+    const values = new Set(crowded.links.map((l) => l[field]))
+    assert(values.size === 3, `probing must keep link ${field}s unique`)
+  }
+  let crowdedFailed = false
+  try {
+    assignLinks({
+      inventory: 'development',
+      pairs: [
+        ['a', 'b'],
+        ['a', 'c'],
+      ],
+      pool: '172.19.128.0/31',
+    })
+  } catch {
+    crowdedFailed = true
+  }
+  assert(crowdedFailed, 'more links than /31s in the pool must fail')
+
+  let selfLinkFailed = false
+  try {
+    assignLinks({ inventory: 'development', pairs: [['ru', 'ru']] })
+  } catch {
+    selfLinkFailed = true
+  }
+  assert(selfLinkFailed, 'a node cannot link to itself')
+  assert(
+    assignLinks({ inventory: 'development', pairs: [] }).links.length === 0,
+    'no pairs means no links',
+  )
 }
 
 async function readStdin() {
@@ -647,8 +870,15 @@ function isCli() {
 }
 
 const USAGE =
-  'Usage: node scripts/assign_vpn_addresses.mjs <subnets|client-ips|fakeip> < payload.json\n' +
+  'Usage: node scripts/assign_vpn_addresses.mjs <subnets|client-ips|fakeip|links> < payload.json\n' +
   '       node scripts/assign_vpn_addresses.mjs --self-check\n'
+
+const OPERATIONS = {
+  subnets: assignSubnets,
+  'client-ips': assignClientIps,
+  fakeip: assignFakeipRanges,
+  links: assignLinks,
+}
 
 if (isCli()) {
   try {
@@ -662,21 +892,14 @@ if (isCli()) {
       process.stdout.write('ok\n')
       process.exit(0)
     }
-    const op = args[0]
-    if (op !== 'subnets' && op !== 'client-ips' && op !== 'fakeip') {
+    const operation = OPERATIONS[args[0]]
+    if (!operation) {
       process.stderr.write(USAGE)
       process.exit(1)
     }
     const raw = (await readStdin()).trim()
     if (!raw) throw new Error('stdin JSON payload is required')
-    const input = JSON.parse(raw)
-    const output =
-      op === 'subnets'
-        ? assignSubnets(input)
-        : op === 'client-ips'
-          ? assignClientIps(input)
-          : assignFakeipRanges(input)
-    process.stdout.write(`${JSON.stringify(output)}\n`)
+    process.stdout.write(`${JSON.stringify(operation(JSON.parse(raw)))}\n`)
   } catch (err) {
     console.error(`error: ${err.message}`)
     process.exit(1)

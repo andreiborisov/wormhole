@@ -1,0 +1,78 @@
+---
+# Port forwards: validate this host's port_forwards and resolve each to its
+# device's AWG address on the node its tunnel enters (scripts/port_forwards.mjs).
+# Runs after render-client-configs.yml, which builds every host's
+# awg_client_profiles in lockstep, so the via node's keys are known here.
+
+- name: Resolve port forwards
+  ansible.builtin.command:
+    argv:
+      - node
+      - '{{ playbook_dir }}/../scripts/port_forwards.mjs'
+      - resolve
+    stdin: '{{ _payload | to_json }}'
+    chdir: '{{ playbook_dir }}/..'
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  register: _port_forwards_raw
+  when: port_forwards | length > 0
+  vars:
+    _vias: >-
+      {{ port_forwards | map(attribute='via', default=inventory_hostname)
+         | select('in', groups['all']) | unique | list }}
+    _payload:
+      host: '{{ inventory_hostname }}'
+      forwards: '{{ port_forwards }}'
+      hosts: "{{ groups['all'] }}"
+      user_devices: '{{ user_devices }}'
+      nodes: >-
+        {%- set result = {} -%}
+        {%- for via in _vias -%}
+          {%- set _ = result.update({via: {
+            'users': hostvars[via].users | default([]),
+            'peers': hostvars[via].stable_peers | default([]),
+            'profiles': hostvars[via].awg_client_profiles | default([])
+          }}) -%}
+        {%- endfor -%}
+        {{ result }}
+      links: "{{ awg_links | map(attribute='peer') | list }}"
+      service_ports: >-
+        {%- set result = [
+          {'port': ansible_port | default(22) | int, 'label': 'ssh'},
+          {'port': awg.port | int, 'label': 'AmneziaWG'},
+          {'port': wg.port | int, 'label': 'WireGuard'},
+          {'port': hysteria2.port | int, 'label': 'Hysteria2'},
+          {'port': vless.port | int, 'label': 'VLESS'}
+        ] -%}
+        {%- if awg_tcp_redirect.enabled -%}
+          {%- set _ = result.append({'port': awg_tcp_redirect.port | int, 'label': 'the AWG TCP redirect'}) -%}
+        {%- endif -%}
+        {%- for link in awg_links -%}
+          {%- set _ = result.append({'port': link.port, 'label': 'node ' ~ link.name}) -%}
+        {%- endfor -%}
+        {{ result }}
+
+- name: Expose resolved port forwards
+  ansible.builtin.set_fact:
+    port_forward_targets: >-
+      {{ (_port_forwards_raw.stdout | from_json).targets
+         if port_forwards | length > 0 else [] }}
+    port_forward_warnings: >-
+      {{ (_port_forwards_raw.stdout | from_json).warnings
+         if port_forwards | length > 0 else [] }}
+
+- name: Warn about forwards no tracker will see
+  ansible.builtin.debug:
+    msg: '{{ item }}'
+  loop: '{{ port_forward_warnings }}'
+
+- name: Show port forwards
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}:{{ item.ports | join(',') }}/{{ item.protocols | join('+') }}
+      -> {{ item.user }}/{{ item.device }} {{ item.ip }}
+      {{ ('over ' ~ item.link) if item.link else 'on awg-in' }}
+  loop: '{{ port_forward_targets }}'
+  loop_control:
+    label: '{{ item.user }}/{{ item.device }}'

@@ -10,6 +10,7 @@ services:
       - NET_ADMIN
     volumes:
       - ./router/nftables/ruleset.nft:/etc/nftables/ruleset.nft:ro
+      - ./router/routing:/etc/wormhole/routing:ro
       - ./router/docker-entrypoint.fish:/docker-entrypoint.fish:ro
     # Healthy as soon as nftables is loaded. Route install waits for
     # awg-in / sb-awg-in inside the entrypoint — do not depend_on
@@ -50,6 +51,30 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    restart: unless-stopped
+
+  # Node links (link-<peer>), apart from amneziawg so adding or removing a
+  # link never restarts client tunnels. Idle on a node without links. Built
+  # from the same context (cached layers) under its own tag: building into
+  # amneziawg's tag as well made compose recreate the client tunnels.
+  amneziawg-link:
+    build:
+      context: ./amneziawg
+    image: amneziawg-link:{{ image_tags.amneziawg }}
+    container_name: amneziawg-link
+    network_mode: host
+    depends_on:
+      router:
+        condition: service_healthy
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    entrypoint: ["dumb-init", "fish", "/opt/amnezia/link/docker-entrypoint.fish"]
+    volumes:
+      - /lib/modules:/lib/modules:ro
+      - ./amneziawg-link:/opt/amnezia/link:ro
     restart: unless-stopped
 
   sing-box:

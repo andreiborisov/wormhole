@@ -1,0 +1,21 @@
+# Node link {{ inventory_hostname }} <-> {{ link.peer }} (id {{ link.id }}). Managed by Ansible.
+# One peer that may carry any source address: forwarded and transit traffic
+# keeps its real endpoints. No routes from awg-quick (Table = off); the
+# router container installs the link's rules and routes.
+[Interface]
+Address    = {{ link.local_ip }}/31
+ListenPort = {{ link.port }}
+PrivateKey = {{ lookup('file', keys_dir ~ '/amneziawg/' ~ inventory_hostname ~ '/' ~ link.name ~ '.key') | trim }}
+MTU        = {{ 1420 - (awg.s4 | default(0) | int) }}
+Table      = off
+{% for key, label in [('jc', 'Jc'), ('jmin', 'Jmin'), ('jmax', 'Jmax'), ('s1', 'S1'), ('s2', 'S2'), ('s3', 'S3'), ('s4', 'S4'), ('h1', 'H1'), ('h2', 'H2'), ('h3', 'H3'), ('h4', 'H4'), ('i1', 'I1'), ('i2', 'I2'), ('i3', 'I3'), ('i4', 'I4'), ('i5', 'I5')] %}
+{% if awg[key] is defined %}
+{{ '%-4s' | format(label) }} = {{ awg[key] }}
+{% endif %}
+{% endfor %}
+
+[Peer]
+PublicKey           = {{ hostvars[link.peer].awg_link_public_keys[inventory_hostname] }}
+Endpoint            = {{ hostvars[link.peer].ansible_host }}:{{ link.port }}
+AllowedIPs          = 0.0.0.0/0
+PersistentKeepalive = 25

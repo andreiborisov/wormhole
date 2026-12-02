@@ -1,0 +1,155 @@
+---
+# Node links: one point-to-point AmneziaWG interface per pair of linked
+# nodes. A pair comes from either host's `links` list or from a port forward
+# whose device enters the other node (`via`). Addresses, ports and ids are
+# allocated once for the whole inventory, so both ends agree.
+
+- name: Collect node link pairs
+  ansible.builtin.set_fact:
+    node_link_pairs: >-
+      {%- set pairs = [] -%}
+      {%- for h in groups['all'] -%}
+        {%- for peer in hostvars[h].links | default([]) -%}
+          {%- set _ = pairs.append([h, peer]) -%}
+        {%- endfor -%}
+        {%- for forward in hostvars[h].port_forwards | default([]) -%}
+          {%- if forward.via is defined and forward.via != h -%}
+            {%- set _ = pairs.append([h, forward.via]) -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ pairs }}
+  run_once: true
+
+- name: Assert node link peers are other inventory hosts
+  ansible.builtin.assert:
+    that:
+      - item[1] in groups['all']
+      - item[0] != item[1]
+    fail_msg: >-
+      {{ item[0] }} links to {{ item[1] }} (through links or a port forward's
+      via), which is not another inventory host.
+    quiet: true
+  loop: '{{ node_link_pairs }}'
+  run_once: true
+
+- name: Assert node link ids stay clear of the AWG divert
+  ansible.builtin.assert:
+    that:
+      - awg_link.id_base | int > 100
+    fail_msg: awg_link.id_base must be above 100 (fwmark, table and rule 100 divert AWG clients).
+    quiet: true
+  run_once: true
+
+- name: Allocate node links
+  ansible.builtin.command:
+    argv:
+      - node
+      - '{{ playbook_dir }}/../scripts/assign_vpn_addresses.mjs'
+      - links
+    stdin: "{{ {'inventory': inventory_dir | basename, 'pairs': node_link_pairs, 'pool': awg_link.pool, 'port_base': awg_link.port_base | int, 'port_count': awg_link.port_count | int, 'id_base': awg_link.id_base | int, 'id_count': awg_link.id_count | int} | to_json }}"
+    chdir: '{{ playbook_dir }}/..'
+  delegate_to: localhost
+  become: false
+  run_once: true
+  changed_when: false
+  register: node_links_raw
+
+- name: Expose this node's links
+  ansible.builtin.set_fact:
+    awg_links: >-
+      {%- set result = [] -%}
+      {%- for l in (node_links_raw.stdout | from_json).links -%}
+        {%- if inventory_hostname in [l.a, l.b] -%}
+          {%- set is_a = l.a == inventory_hostname -%}
+          {%- set peer = l.b if is_a else l.a -%}
+          {%- set _ = result.append({
+            'peer': peer,
+            'name': 'link-' ~ peer,
+            'id': l.id,
+            'port': l.port,
+            'cidr': l.cidr,
+            'local_ip': l.a_ip if is_a else l.b_ip,
+            'peer_ip': l.b_ip if is_a else l.a_ip
+          }) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ result }}
+
+- name: Show node links
+  ansible.builtin.debug:
+    msg: '{{ (node_links_raw.stdout | from_json).links }}'
+  run_once: true
+  when: node_link_pairs | length > 0
+
+- name: Assert node link interface names fit
+  ansible.builtin.assert:
+    that:
+      - item.name | length <= 15
+    fail_msg: Interface {{ item.name }} is longer than 15 characters; use a shorter host name than {{ item.peer }}.
+    quiet: true
+  loop: '{{ awg_links }}'
+
+# Both ends of a link must agree on the header and junk parameters, or the
+# handshake never completes.
+- name: Assert both ends of a node link use the same AWG obfuscation
+  ansible.builtin.assert:
+    that:
+      - _mine == _theirs
+    fail_msg: >-
+      {{ inventory_hostname }} and {{ item.peer }} have different awg
+      obfuscation ({{ _mine }} vs {{ _theirs }}); a node link needs them equal.
+    quiet: true
+  loop: '{{ awg_links }}'
+  vars:
+    _keys: [jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4, i1, i2, i3, i4, i5]
+    _mine: "{{ awg | dict2items | selectattr('key', 'in', _keys) | items2dict }}"
+    _theirs: "{{ hostvars[item.peer].awg | dict2items | selectattr('key', 'in', _keys) | items2dict }}"
+
+- name: Create local node link key directory
+  ansible.builtin.file:
+    path: '{{ keys_dir }}/amneziawg/{{ inventory_hostname }}'
+    state: directory
+    mode: '0700'
+  delegate_to: localhost
+  become: false
+  when: awg_links | length > 0
+
+- name: Check for node link private keys
+  ansible.builtin.stat:
+    path: '{{ keys_dir }}/amneziawg/{{ inventory_hostname }}/{{ item.name }}.key'
+  loop: '{{ awg_links }}'
+  register: _link_key_stats
+  delegate_to: localhost
+  become: false
+
+- name: Generate node link private keys
+  ansible.builtin.shell: |
+    set -eu
+    key_path="{{ keys_dir }}/amneziawg/{{ inventory_hostname }}/{{ item.item.name }}.key"
+    wg genkey > "$key_path"
+    chmod 0600 "$key_path"
+  loop: '{{ _link_key_stats.results }}'
+  when: not item.stat.exists
+  no_log: true
+  environment:
+    PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
+  delegate_to: localhost
+  become: false
+
+- name: Derive node link public keys
+  ansible.builtin.shell: |
+    wg pubkey < "{{ keys_dir }}/amneziawg/{{ inventory_hostname }}/{{ item.name }}.key"
+  loop: '{{ awg_links }}'
+  register: _link_pubkeys
+  changed_when: false
+  environment:
+    PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
+  delegate_to: localhost
+  become: false
+
+- name: Expose node link public keys
+  ansible.builtin.set_fact:
+    awg_link_public_keys: >-
+      {{ dict(_link_pubkeys.results | default([]) | map(attribute='item.peer')
+              | zip(_link_pubkeys.results | default([]) | map(attribute='stdout'))) }}

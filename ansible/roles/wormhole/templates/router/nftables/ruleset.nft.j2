@@ -1,3 +1,6 @@
+{%- set _links = awg_links | default([]) -%}
+{%- set _forwards = port_forward_targets if (port_forwards | default([]) | length > 0) else [] -%}
+{%- set _local_ips = _forwards | selectattr('link', 'none') | map(attribute='ip') | unique | list -%}
 add table ip wormhole
 flush table ip wormhole
 
@@ -21,6 +24,17 @@ table ip wormhole {
   chain forward {
     type filter hook forward priority filter; policy accept;
     ct state invalid drop
+{% if _links or _local_ips %}
+    # Node links and forwarded AWG devices sit behind a smaller MTU than the
+    # WAN: clamp the MSS of handshake packets to the next hop, before the
+    # established-accept below lets the rest of the connection through.
+{% endif %}
+{% if _links %}
+    oifname "link-*" tcp flags syn tcp option maxseg size set rt mtu
+{% endif %}
+{% if _local_ips %}
+    oifname "awg-in" ip daddr { {{ _local_ips | join(', ') }} } tcp flags syn tcp option maxseg size set rt mtu
+{% endif %}
     ct state established,related accept
     # Client-to-client stays on awg-in (table 100 has the AWG prefixes).
     # Everything else is policy-routed to sb-awg-in.
@@ -33,6 +47,20 @@ table ip wormhole {
   # `fwmark 100 lookup 100` (see docker-entrypoint.fish).
   chain prerouting_mark {
     type filter hook prerouting priority mangle; policy accept;
+{% if _links %}
+    # A connection that arrives over a node link remembers it: the link id is
+    # also its fwmark and routing table (see /etc/wormhole/routing).
+{% for link in _links %}
+    iifname "{{ link.name }}" ct state new ct mark set {{ link.id }}
+{% endfor %}
+{% endif %}
+{% if _links or _forwards %}
+    # Replies to connections that came from outside (port forwards, node
+    # links) go back the way they came, never into sing-box: ct mark 0 is the
+    # main table (out the WAN, where conntrack undoes the DNAT), a link id is
+    # that link's table.
+    iifname "awg-in" ct direction reply meta mark set ct mark return
+{% endif %}
     iifname "awg-in" meta mark set 100
   }
 
@@ -47,6 +75,14 @@ table ip wormhole {
     # DNAT to the TUN /30 peer (not local) so the packet is forwarded into
     # sb-awg-in and hijack-dns sees it. Conntrack restores .1 on the reply.
     iifname "awg-in" meta l4proto { tcp, udp } th dport 53 dnat to {{ awg_tun.dns_dnat }}
+{% if _forwards %}
+    # Port forwards: this node's ports to a device's tunnel IP, on awg-in or
+    # across a node link (routed by /etc/wormhole/routing). The source stays
+    # the real peer, and AWG clients never match.
+{% for forward in _forwards %}
+    iifname != "awg-in" fib daddr type local meta l4proto { {{ forward.protocols | join(', ') }} } th dport { {{ forward.ports | join(', ') }} } counter dnat to {{ forward.ip }} comment "{{ forward.user }}/{{ forward.device }} via {{ forward.via }}"
+{% endfor %}
+{% endif %}
 {% if awg_tcp_redirect.enabled %}
     # TCP fast path: terminate client TCP in the kernel off awg-in and hand
     # it to sing-box's redirect inbound, skipping the per-packet TUN round

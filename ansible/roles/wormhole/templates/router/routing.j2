@@ -1,0 +1,22 @@
+{%- set _forwards = port_forward_targets if (port_forwards | length > 0) else [] -%}
+# Managed by Ansible (wormhole role). The router container keeps these rules
+# and routes installed (`ip rule add …`, `ip route replace … proto {{ awg_link.route_proto }}`)
+# and removes wormhole-managed ones that are no longer listed: rules with a
+# preference in {{ awg_link.id_base }}-{{ (awg_link.id_base | int) + (awg_link.id_count | int) - 1 }} and routes with proto {{ awg_link.route_proto }}. A line that
+# names a missing interface waits for it.
+{% for link in awg_links %}
+
+# Node link to {{ link.peer }}: replies to connections that came in over it.
+rule fwmark {{ link.id }} lookup {{ link.id }} pref {{ link.id }}
+route default dev {{ link.name }} table {{ link.id }}
+route unreachable default metric 4294967295 table {{ link.id }}
+{% endfor %}
+{% set _seen = [] %}
+{% for forward in _forwards if forward.link and (forward.ip ~ ' ' ~ forward.link) not in _seen %}
+{% set _ = _seen.append(forward.ip ~ ' ' ~ forward.link) %}
+
+# Port forward to {{ forward.user }}/{{ forward.device }}, whose tunnel enters {{ forward.via }}.
+# While the link is down, drop instead of sending it out the WAN.
+route {{ forward.ip }}/32 dev {{ forward.link }}
+route unreachable {{ forward.ip }}/32 metric 4294967295
+{% endfor %}
