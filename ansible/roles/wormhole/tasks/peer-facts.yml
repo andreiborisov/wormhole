@@ -9,22 +9,12 @@
       - stable_peers | length > 0
     fail_msg: Host {{ inventory_hostname }} needs a non-empty peers list.
 
-- name: Map exit VPN CIDRs for source-IP routing
-  ansible.builtin.set_fact:
-    peer_source_cidrs: >-
-      {%- set result = {} -%}
-      {%- for p in stable_peers -%}
-        {%- set awg_net = hostvars[p]['awg']['subnet'] | default(none) -%}
-        {%- set wg_net = hostvars[p]['wg']['subnet'] | default(none) -%}
-        {%- set _ = result.update({p: ([awg_net, wg_net] | select('string') | unique | list)}) -%}
-      {%- endfor -%}
-      {{ result }}
-
-- name: Require a VPN source CIDR per exit
+# Exits' subnets come from vpn_subnets, which covers every inventory host
+# (an exit outside --limit too), so a peer only has to be an inventory host.
+- name: Assert peers are inventory hosts
   ansible.builtin.assert:
     that:
-      - (peer_source_cidrs[item] | default([])) | length > 0
-    fail_msg: >-
-      No AWG/WG subnet on {{ item }} for source-IP routing from {{ inventory_hostname }}.
-      VPN subnets must be assigned before peer facts.
+      - item in vpn_subnets
+    fail_msg: '{{ inventory_hostname }} lists peer {{ item }}, which is not an inventory host.'
+    quiet: true
   loop: '{{ stable_peers }}'

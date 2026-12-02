@@ -5,7 +5,8 @@
 # device keeps its IP for as long as it is listed, and adding or removing a
 # device never moves another. Only a run that covers every inventory host
 # frees the IPs of removed devices; a --limit run, or one where a host
-# failed earlier, only adds. See README "VPN subnets".
+# failed earlier, only adds. See README "VPN subnets". Exit subnets come from
+# vpn_subnets, so an exit outside --limit still gets its own subnet.
 
 - name: Build AmneziaWG client profile matrix
   ansible.builtin.set_fact:
@@ -13,7 +14,7 @@
       {%- set result = [] -%}
       {%- for client in vpn_clients | default([]) -%}
         {%- for selected_peer in stable_peers | default([]) -%}
-          {%- set selected_awg_subnet = hostvars[selected_peer]['awg']['subnet'] | default(awg.subnet) -%}
+          {%- set selected_awg_subnet = vpn_subnets[selected_peer].awg -%}
           {%- for mode in ['auto', 'strict', 'direct', 'full'] -%}
           {%- set policy = 'full' if mode in ['strict', 'full'] else 'direct' -%}
           {%- set key_id = client.user ~ '-' ~ client.device ~ '-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ policy -%}
@@ -47,7 +48,7 @@
       {%- set result = [] -%}
       {%- for client in vpn_clients | default([]) -%}
         {%- for selected_peer in stable_peers | default([]) -%}
-          {%- set selected_wg_subnet = hostvars[selected_peer]['wg']['subnet'] | default(wg.subnet) -%}
+          {%- set selected_wg_subnet = vpn_subnets[selected_peer].wg -%}
           {%- for mode in ['auto', 'strict', 'direct', 'full'] -%}
           {%- set policy = 'full' if mode in ['strict', 'full'] else 'direct' -%}
           {%- set key_id = client.user ~ '-' ~ client.device ~ '-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ policy -%}

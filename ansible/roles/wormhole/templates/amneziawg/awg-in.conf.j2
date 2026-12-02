@@ -1,6 +1,6 @@
 {%- set _addrs = [] -%}
 {%- for p in stable_peers | default([]) -%}
-  {%- set _cidr = hostvars[p]['awg']['subnet'] | default(awg.subnet) -%}
+  {%- set _cidr = vpn_subnets[p].awg -%}
   {%- set _net = _cidr.split('/') -%}
   {%- set _ = _addrs.append(_net[0].rsplit('.', 1)[0] ~ '.1/' ~ _net[1]) -%}
 {%- endfor -%}

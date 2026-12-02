@@ -34,7 +34,7 @@
 {%- set _sniff_always_direct_vless = _has_always_direct and (_all_full_vless | length > 0) -%}
 {%- set _wg_addrs = [] -%}
 {%- for p in deterministic_peers -%}
-  {%- set _cidr = hostvars[p]['wg']['subnet'] | default(wg.subnet) -%}
+  {%- set _cidr = vpn_subnets[p].wg -%}
   {%- set _net = _cidr.split('/') -%}
   {%- set _ = _wg_addrs.append(_net[0].rsplit('.', 1)[0] ~ '.1/' ~ _net[1]) -%}
 {%- endfor -%}

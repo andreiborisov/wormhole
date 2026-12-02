@@ -35,6 +35,9 @@
   changed_when: false
   register: vpn_subnets_raw
 
+# Read another host's subnets from vpn_subnets[host], which covers the whole
+# inventory. awg.subnet / wg.subnet below are set only on play hosts, so
+# under --limit a peer outside the limit has neither.
 - name: Expose computed VPN subnets
   ansible.builtin.set_fact:
     vpn_subnets: '{{ vpn_subnets_raw.stdout | from_json }}'

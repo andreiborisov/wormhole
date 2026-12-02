@@ -137,6 +137,8 @@ all:
 
 If a host still has `awg.subnet` / `wg.subnet`, those values are kept (production can stay pinned until you delete the keys).
 
+Every run computes the subnets of the whole inventory, `--limit` runs included, so a limited run renders its hosts' client configs and `awg-in.conf` with the same addresses as a full run.
+
 Client tunnel IPs belong to `user|device|policy` (`direct` or `full`), not to the short config filename. A device gets one IP per policy in each exit's subnet, the same on every entry node. The playbook saves them in `ansible/local/<inventory>/client-ips.json`, next to `keys/`:
 
 ```json
