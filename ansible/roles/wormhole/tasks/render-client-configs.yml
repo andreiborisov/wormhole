@@ -7,15 +7,6 @@
   ansible.builtin.set_fact:
     stable_peers: '{{ (peers | default([]) | unique | sort) }}'
 
-- name: Reset published user config directories
-  ansible.builtin.file:
-    path: '{{ configs_dir }}/{{ item }}'
-    state: absent
-  loop: '{{ user_devices.keys() | list }}'
-  run_once: true
-  delegate_to: localhost
-  become: false
-
 - name: Create local AmneziaWG client key directory
   ansible.builtin.file:
     path: '{{ keys_dir }}/amneziawg/{{ inventory_hostname }}'
@@ -344,6 +335,10 @@
   become: false
   when:
     - (vless_clients_with_credentials | default([]) | length) > 0
+
+# After rendering, so a host that failed before this point keeps its configs.
+- name: Prune outdated client configs
+  ansible.builtin.import_tasks: prune-client-configs.yml
 
 - name: Map per-exit policy source CIDRs
   ansible.builtin.set_fact:

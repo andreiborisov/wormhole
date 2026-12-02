@@ -1,0 +1,94 @@
+---
+# Client configs are rendered over the previous run's. This then removes
+# what the run no longer renders from the folders of the users in
+# user_devices. A run that covers every inventory host keeps only what it
+# rendered, so devices, users, exits and protocols that are gone disappear.
+# A --limit run, or one where a host failed earlier, removes only the play
+# hosts' own outdated configs (wormhole-<host>-*). Every other entry's stay:
+# those nodes still accept them, and each user's zip keeps every entry.
+# See README "Client configs".
+
+- name: List the client configs this host renders
+  ansible.builtin.set_fact:
+    client_config_files: >-
+      {%- set result = [] -%}
+      {%- for p in awg_client_profiles | default([]) -%}
+        {%- set _ = result.append(p.user ~ '/' ~ p.device ~ '/amneziawg/' ~ p.config_stem ~ '.conf') -%}
+      {%- endfor -%}
+      {%- if wg.subnet is defined -%}
+        {%- for p in wg_client_profiles | default([]) -%}
+          {%- set _ = result.append(p.user ~ '/' ~ p.device ~ '/wireguard/' ~ p.config_stem ~ '.conf') -%}
+        {%- endfor -%}
+      {%- endif -%}
+      {%- for p in vless_client_profiles | default([]) -%}
+        {%- set _ = result.append(p.user ~ '/' ~ p.device ~ '/vless/' ~ p.config_stem ~ '.txt') -%}
+      {%- endfor -%}
+      {{ result }}
+
+- name: Find published client configs
+  ansible.builtin.find:
+    paths: '{{ configs_dir }}'
+    recurse: true
+    file_type: any
+    hidden: true
+  register: _published_client_configs
+  run_once: true
+  delegate_to: localhost
+  become: false
+
+- name: Remove client configs this run no longer renders
+  ansible.builtin.file:
+    path: '{{ configs_dir }}/{{ item }}'
+    state: absent
+  loop: '{{ _stale_client_configs }}'
+  run_once: true
+  delegate_to: localhost
+  become: false
+  vars:
+    _full_run: "{{ groups['all'] | difference(ansible_play_hosts) | length == 0 }}"
+    # Paths relative to configs_dir. A file is stale when no play host
+    # rendered it and either the run is full or its entry is a play host;
+    # a folder, when no file is left in it. Only the topmost stale path of
+    # each subtree is listed.
+    _stale_client_configs: >-
+      {%- set rendered = {} -%}
+      {%- for h in ansible_play_hosts -%}
+        {%- for f in hostvars[h].client_config_files | default([]) -%}
+          {%- set _ = rendered.update({f: true}) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {%- set ns = namespace(entry='') -%}
+      {%- set stale = [] -%}
+      {%- set used_dirs = {} -%}
+      {%- for f in _published_client_configs.files if not f.isdir -%}
+        {%- set rel = f.path | relpath(configs_dir) -%}
+        {%- if rel.split('/') | first in user_devices -%}
+          {#- The entry is the longest host name the file starts with, so
+              ru never claims ru-2's wormhole-ru-2-* files. -#}
+          {%- set ns.entry = '' -%}
+          {%- for h in groups['all'] -%}
+            {%- if (rel | basename).startswith('wormhole-' ~ h ~ '-') and h | length > ns.entry | length -%}
+              {%- set ns.entry = h -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if rel not in rendered and (_full_run or ns.entry in ansible_play_hosts) -%}
+            {%- set _ = stale.append(rel) -%}
+          {%- else -%}
+            {%- set parts = rel.split('/') -%}
+            {%- for i in range(1, parts | length) -%}
+              {%- set _ = used_dirs.update({parts[:i] | join('/'): true}) -%}
+            {%- endfor -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- for f in _published_client_configs.files if f.isdir -%}
+        {%- set rel = f.path | relpath(configs_dir) -%}
+        {%- if rel.split('/') | first in user_devices and rel not in used_dirs -%}
+          {%- set _ = stale.append(rel) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- set result = [] -%}
+      {%- for p in stale | sort if p | dirname not in stale -%}
+        {%- set _ = result.append(p) -%}
+      {%- endfor -%}
+      {{ result }}

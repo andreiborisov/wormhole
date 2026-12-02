@@ -158,6 +158,8 @@ Client tunnel IPs belong to `user|device|policy` (`direct` or `full`), not to th
 
 sing-box FakeIP space (`198.18.0.0/15` and `fc00::/18`) is split across the unique `rules.profile` values in that inventory's `hosts.local.yml`, not per host and not from files under `rules/profiles/`. Names are sorted, then the pools are divided into the next power of two equal CIDRs (two profiles → halves; a third profile would use `/17` and `/20`, with one slice unused). Hosts that share a profile share the slice, so adding or removing a node does not change FakeIP. Adding a **profile** does; re-import auto/strict client configs after that.
 
+### Client configs
+
 People and devices live in `group_vars/all/user_devices.yml`. Each host lists who may connect with `users:`. After render, configs are `configs/{user}/{device}/{protocol}/wormhole-{entry}-{exit}-{mode}.conf` and each person gets one AES-256 `configs/{user}.zip` (password from `vault_zip_passwords` in vault).
 
 ```yaml
@@ -169,6 +171,12 @@ user_devices:
 # hosts.local.yml (per host)
 users: [andrei, karina]
 ```
+
+Each run writes its hosts' configs over the previous ones, then removes what it no longer renders:
+
+- A run over every inventory host keeps only what it rendered in the folders of the people in `user_devices`, so configs of removed devices and exits leave the folders and zips, and someone no host lists any more loses their folder and zip.
+- A `--limit` run, or one where a host failed, removes only the outdated configs of the hosts it ran on (`wormhole-{host}-…`) and leaves every other entry's as they are, so each zip still holds all entries.
+- A removed device keeps its configs for the nodes outside a limited run, which accept it until they are re-run. The next run over every host removes the rest and frees its IPs.
 
 ### Adding a node
 
@@ -283,6 +291,7 @@ ansible/
     tasks/main.yml              # Installs Docker, TLS certs, deploys sing-box
     tasks/assign-vpn-subnets.yml # Localhost Node allocator for AWG/WG and FakeIP
     tasks/assign-client-ips.yml # Client profile matrix and saved client IPs, once per play
+    tasks/prune-client-configs.yml # Remove client configs a run no longer renders
     tasks/expand-vpn-users.yml  # user_devices × users → vpn_clients
     tasks/compose-rules.yml     # Localhost Node compose for this host
     tasks/links.yml             # Node link pairs, allocation, link keys
