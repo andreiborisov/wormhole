@@ -33,58 +33,9 @@
   delegate_to: localhost
   become: false
 
-- name: Build AmneziaWG client profile matrix
-  ansible.builtin.set_fact:
-    awg_client_profiles: >-
-      {%- set result = [] -%}
-      {%- for client in vpn_clients | default([]) -%}
-        {%- for selected_peer in stable_peers | default([]) -%}
-          {%- set selected_awg_subnet = hostvars[selected_peer]['awg']['subnet'] | default(awg.subnet) -%}
-          {%- for mode in ['auto', 'strict', 'direct', 'full'] -%}
-          {%- set policy = 'full' if mode in ['strict', 'full'] else 'direct' -%}
-          {%- set key_id = client.user ~ '-' ~ client.device ~ '-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ policy -%}
-          {%- set profile_name = key_id ~ '-' ~ mode -%}
-          {%- set config_stem = 'wormhole-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ mode -%}
-          {%- set _ = result.append({
-            'name': client.name,
-            'user': client.user,
-            'device': client.device,
-            'apply_rules': (mode in ['auto', 'strict']),
-            'mode': mode,
-            'policy': policy,
-            'entry': inventory_hostname,
-            'exit': selected_peer,
-            'selected_peer': selected_peer,
-            'config_stem': config_stem,
-            'key_id': key_id,
-            'profile_name': profile_name,
-            'awg_subnet': selected_awg_subnet,
-            'subnet': selected_awg_subnet,
-            'listen_port': (awg.port | int)
-          }) -%}
-          {%- endfor -%}
-        {%- endfor -%}
-      {%- endfor -%}
-      {{ result }}
-
-- name: Assign AmneziaWG client IPs
-  ansible.builtin.command:
-    argv:
-      - node
-      - '{{ playbook_dir }}/../scripts/assign_vpn_addresses.mjs'
-      - client-ips
-    stdin: "{{ {'profiles': awg_client_profiles} | to_json }}"
-    chdir: '{{ playbook_dir }}/..'
-  register: awg_client_ips_raw
-  changed_when: false
-  delegate_to: localhost
-  become: false
-  when: (awg_client_profiles | default([]) | length) > 0
-
-- name: Expose AmneziaWG profiles with client IPs
-  ansible.builtin.set_fact:
-    awg_client_profiles: '{{ (awg_client_ips_raw.stdout | from_json).profiles }}'
-  when: (awg_client_profiles | default([]) | length) > 0
+# Builds awg_client_profiles and wg_client_profiles with their saved IPs.
+- name: Assign AmneziaWG and WireGuard client IPs
+  ansible.builtin.import_tasks: assign-client-ips.yml
 
 - name: Deduplicate AmneziaWG key identities
   ansible.builtin.set_fact:
@@ -176,63 +127,6 @@
   delegate_to: localhost
   become: false
   when: wg.subnet is defined
-
-- name: Build WireGuard client profile matrix
-  ansible.builtin.set_fact:
-    wg_client_profiles: >-
-      {%- set result = [] -%}
-      {%- for client in vpn_clients | default([]) -%}
-        {%- for selected_peer in stable_peers | default([]) -%}
-          {%- set selected_wg_subnet = hostvars[selected_peer]['wg']['subnet'] | default(wg.subnet) -%}
-          {%- for mode in ['auto', 'strict', 'direct', 'full'] -%}
-          {%- set policy = 'full' if mode in ['strict', 'full'] else 'direct' -%}
-          {%- set key_id = client.user ~ '-' ~ client.device ~ '-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ policy -%}
-          {%- set profile_name = key_id ~ '-' ~ mode -%}
-          {%- set config_stem = 'wormhole-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ mode -%}
-          {%- set _ = result.append({
-            'name': client.name,
-            'user': client.user,
-            'device': client.device,
-            'apply_rules': (mode in ['auto', 'strict']),
-            'mode': mode,
-            'policy': policy,
-            'entry': inventory_hostname,
-            'exit': selected_peer,
-            'selected_peer': selected_peer,
-            'config_stem': config_stem,
-            'key_id': key_id,
-            'profile_name': profile_name,
-            'subnet': selected_wg_subnet,
-            'listen_port': (wg.port | default(51822) | int)
-          }) -%}
-          {%- endfor -%}
-        {%- endfor -%}
-      {%- endfor -%}
-      {{ result }}
-  when: wg.subnet is defined
-
-- name: Assign WireGuard client IPs
-  ansible.builtin.command:
-    argv:
-      - node
-      - '{{ playbook_dir }}/../scripts/assign_vpn_addresses.mjs'
-      - client-ips
-    stdin: "{{ {'profiles': wg_client_profiles} | to_json }}"
-    chdir: '{{ playbook_dir }}/..'
-  register: wg_client_ips_raw
-  changed_when: false
-  delegate_to: localhost
-  become: false
-  when:
-    - wg.subnet is defined
-    - (wg_client_profiles | default([]) | length) > 0
-
-- name: Expose WireGuard profiles with client IPs
-  ansible.builtin.set_fact:
-    wg_client_profiles: '{{ (wg_client_ips_raw.stdout | from_json).profiles }}'
-  when:
-    - wg.subnet is defined
-    - (wg_client_profiles | default([]) | length) > 0
 
 - name: Deduplicate WireGuard key identities
   ansible.builtin.set_fact:

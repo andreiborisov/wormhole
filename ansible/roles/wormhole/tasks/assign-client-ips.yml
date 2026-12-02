@@ -1,0 +1,140 @@
+---
+# AmneziaWG and WireGuard client tunnel IPs: one per user|device|policy in
+# each subnet (the exit's), the same on every entry node. They are assigned
+# once for the whole play and saved in {{ local_dir }}/client-ips.json, so a
+# device keeps its IP for as long as it is listed, and adding or removing a
+# device never moves another. Only a run that covers every inventory host
+# frees the IPs of removed devices; a --limit run, or one where a host
+# failed earlier, only adds. See README "VPN subnets".
+
+- name: Build AmneziaWG client profile matrix
+  ansible.builtin.set_fact:
+    awg_client_profiles: >-
+      {%- set result = [] -%}
+      {%- for client in vpn_clients | default([]) -%}
+        {%- for selected_peer in stable_peers | default([]) -%}
+          {%- set selected_awg_subnet = hostvars[selected_peer]['awg']['subnet'] | default(awg.subnet) -%}
+          {%- for mode in ['auto', 'strict', 'direct', 'full'] -%}
+          {%- set policy = 'full' if mode in ['strict', 'full'] else 'direct' -%}
+          {%- set key_id = client.user ~ '-' ~ client.device ~ '-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ policy -%}
+          {%- set profile_name = key_id ~ '-' ~ mode -%}
+          {%- set config_stem = 'wormhole-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ mode -%}
+          {%- set _ = result.append({
+            'name': client.name,
+            'user': client.user,
+            'device': client.device,
+            'apply_rules': (mode in ['auto', 'strict']),
+            'mode': mode,
+            'policy': policy,
+            'entry': inventory_hostname,
+            'exit': selected_peer,
+            'selected_peer': selected_peer,
+            'config_stem': config_stem,
+            'key_id': key_id,
+            'profile_name': profile_name,
+            'awg_subnet': selected_awg_subnet,
+            'subnet': selected_awg_subnet,
+            'listen_port': (awg.port | int)
+          }) -%}
+          {%- endfor -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ result }}
+
+- name: Build WireGuard client profile matrix
+  ansible.builtin.set_fact:
+    wg_client_profiles: >-
+      {%- set result = [] -%}
+      {%- for client in vpn_clients | default([]) -%}
+        {%- for selected_peer in stable_peers | default([]) -%}
+          {%- set selected_wg_subnet = hostvars[selected_peer]['wg']['subnet'] | default(wg.subnet) -%}
+          {%- for mode in ['auto', 'strict', 'direct', 'full'] -%}
+          {%- set policy = 'full' if mode in ['strict', 'full'] else 'direct' -%}
+          {%- set key_id = client.user ~ '-' ~ client.device ~ '-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ policy -%}
+          {%- set profile_name = key_id ~ '-' ~ mode -%}
+          {%- set config_stem = 'wormhole-' ~ inventory_hostname ~ '-' ~ selected_peer ~ '-' ~ mode -%}
+          {%- set _ = result.append({
+            'name': client.name,
+            'user': client.user,
+            'device': client.device,
+            'apply_rules': (mode in ['auto', 'strict']),
+            'mode': mode,
+            'policy': policy,
+            'entry': inventory_hostname,
+            'exit': selected_peer,
+            'selected_peer': selected_peer,
+            'config_stem': config_stem,
+            'key_id': key_id,
+            'profile_name': profile_name,
+            'subnet': selected_wg_subnet,
+            'listen_port': (wg.port | default(51822) | int)
+          }) -%}
+          {%- endfor -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ result }}
+  when: wg.subnet is defined
+
+- name: Assign AmneziaWG and WireGuard client IPs
+  ansible.builtin.command:
+    argv:
+      - node
+      - '{{ playbook_dir }}/../scripts/assign_vpn_addresses.mjs'
+      - client-ips
+      - --state
+      - '{{ local_dir }}/client-ips.json'
+    stdin: '{{ _payload | to_json }}'
+    chdir: '{{ playbook_dir }}/..'
+  register: vpn_client_ips_raw
+  changed_when: >-
+    vpn_client_ips_raw.rc == 0
+    and (vpn_client_ips_raw.stdout | from_json).changed
+  run_once: true
+  delegate_to: localhost
+  become: false
+  vars:
+    _payload:
+      # Free removed devices' IPs only when every inventory host is here.
+      prune: "{{ groups['all'] | difference(ansible_play_hosts) | length == 0 }}"
+      profiles: >-
+        {%- set result = [] -%}
+        {%- for h in ansible_play_hosts -%}
+          {%- for p in hostvars[h].awg_client_profiles | default([]) -%}
+            {%- set _ = result.append(p | combine({'kind': 'awg'})) -%}
+          {%- endfor -%}
+          {%- for p in hostvars[h].wg_client_profiles | default([]) -%}
+            {%- set _ = result.append(p | combine({'kind': 'wg'})) -%}
+          {%- endfor -%}
+        {%- endfor -%}
+        {{ result }}
+
+- name: Expose this host's profiles with client IPs
+  ansible.builtin.set_fact:
+    awg_client_profiles: "{{ _rows | selectattr('kind', 'equalto', 'awg') | list }}"
+    wg_client_profiles: "{{ _rows | selectattr('kind', 'equalto', 'wg') | list }}"
+  vars:
+    _rows: >-
+      {{ (vpn_client_ips_raw.stdout | from_json).profiles
+         | selectattr('entry', 'equalto', inventory_hostname) | list }}
+
+# The first run only records the IPs the hash gives, the ones earlier runs
+# rendered, so it prints a count instead of every IP as new.
+- name: Show client IPs added to or freed from client-ips.json
+  ansible.builtin.debug:
+    msg: >-
+      {%- set lines = [] -%}
+      {%- if _changes.created -%}
+        {%- set _ = lines.append('Saved ' ~ (_changes.allocated | length) ~ ' client IPs to ' ~ local_dir ~ '/client-ips.json') -%}
+      {%- else -%}
+        {%- for row in _changes.allocated -%}
+          {%- set _ = lines.append('+ ' ~ row.ip ~ ' ' ~ row.seed) -%}
+        {%- endfor -%}
+      {%- endif -%}
+      {%- for row in _changes.released -%}
+        {%- set _ = lines.append('- ' ~ row.ip ~ ' ' ~ row.seed) -%}
+      {%- endfor -%}
+      {{ lines }}
+  run_once: true
+  when: (_changes.allocated + _changes.released) | length > 0
+  vars:
+    _changes: '{{ vpn_client_ips_raw.stdout | from_json }}'

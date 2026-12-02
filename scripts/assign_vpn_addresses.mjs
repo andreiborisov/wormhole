@@ -3,15 +3,20 @@
  * Deterministic VPN subnet, client-IP, and FakeIP assignment.
  *
  *   node scripts/assign_vpn_addresses.mjs subnets < payload.json
- *   node scripts/assign_vpn_addresses.mjs client-ips < payload.json
+ *   node scripts/assign_vpn_addresses.mjs client-ips [--state file] < payload.json
  *   node scripts/assign_vpn_addresses.mjs fakeip < payload.json
  *   node scripts/assign_vpn_addresses.mjs links < payload.json
  *   node scripts/assign_vpn_addresses.mjs --self-check
  *
  * Subnet seed: "{inventory}|{hostname}|{kind}"
- * Client IP seed: "{user}|{device}|{policy}" (occupancy resolved in
- * sorted-seed order per subnet; auto/direct share a policy IP, strict/full
- * share the other; extra paths reuse the same IP)
+ * Client IP seed: "{user}|{device}|{policy}": one IP per seed in each subnet
+ * (auto/direct share a policy IP, strict/full share the other; extra paths
+ * reuse the same IP). Seeds already in the saved state (--state, or `state`
+ * in the payload) keep their IPs. New seeds, in sorted order per subnet,
+ * start at their hash slot and probe forward to a free one. With `prune`,
+ * saved seeds missing from the payload free their slots. With nothing saved
+ * this is plain hash-and-probe, so a new inventory gets the same IPs as
+ * before the state existed.
  * FakeIP: unique inventory `rules.profile` names, sorted, equal CIDR slices
  * of 198.18.0.0/15 and fc00::/18 (next power of two; leftover slices unused)
  * Node link seed: "{inventory}|{a}|{b}|link" with a < b. Each pair gets a /31
@@ -20,9 +25,21 @@
  * the inventory; collisions probe forward in sorted-pair order.
  */
 import { createHash } from 'node:crypto'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const CLIENT_POLICIES = ['direct', 'full']
+/** Format of the saved client IP state (ansible/local/<inventory>/client-ips.json). */
+export const CLIENT_IP_STATE_VERSION = 1
 export const DEFAULT_POOL = '10.0.0.0/8'
 export const DEFAULT_PREFIX = 24
 export const DEFAULT_KINDS = ['awg', 'wg']
@@ -380,64 +397,218 @@ export function clientIpSeed(profile, index = 0) {
   return `${profile.user}|${profile.device}|${profile.policy}`
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function compareStrings(a, b) {
+  if (a < b) return -1
+  if (a > b) return 1
+  return 0
+}
+
+function compareCidrs(a, b) {
+  const x = parseCidr(a)
+  const y = parseCidr(b)
+  return x.network - y.network || x.prefix - y.prefix
+}
+
+/**
+ * Validate a saved client IP state, {version, subnets: {cidr: {seed: ip}}},
+ * and return it as Map<cidr, Map<seed, host id>>. No state is an empty map.
+ * Anything malformed throws instead of being reassigned: a dropped entry
+ * would silently move that client.
+ */
+export function parseClientIpState(state, label = 'client IP state') {
+  const result = new Map()
+  if (state === undefined || state === null) return result
+  if (!isPlainObject(state)) throw new Error(`${label} must be an object`)
+  if (state.version !== CLIENT_IP_STATE_VERSION) {
+    throw new Error(
+      `${label} version must be ${CLIENT_IP_STATE_VERSION}, got ${state.version}`,
+    )
+  }
+  if (!isPlainObject(state.subnets)) {
+    throw new Error(`${label} subnets must be an object`)
+  }
+  for (const [cidr, seeds] of Object.entries(state.subnets)) {
+    const net = parseCidr(cidr)
+    if (net.cidr !== cidr) {
+      throw new Error(`${label} subnet ${cidr} must be written ${net.cidr}`)
+    }
+    if (!isPlainObject(seeds)) {
+      throw new Error(`${label} subnet ${cidr} must map seeds to IPs`)
+    }
+    const usable = new Set(usableHostIds(net.size))
+    const hostIds = new Map()
+    const owners = new Map()
+    for (const [seed, ip] of Object.entries(seeds)) {
+      let addr
+      try {
+        addr = parseIpv4(ip)
+      } catch {
+        throw new Error(
+          `${label} gives ${seed} ${JSON.stringify(ip)}, not an IPv4 address`,
+        )
+      }
+      const hostId = addr - net.network
+      if ((addr & net.mask) >>> 0 !== net.network || !usable.has(hostId)) {
+        throw new Error(
+          `${label} gives ${seed} ${ip}, not a client address in ${cidr}`,
+        )
+      }
+      if (owners.has(hostId)) {
+        throw new Error(
+          `${label} gives ${ip} to both ${owners.get(hostId)} and ${seed}`,
+        )
+      }
+      owners.set(hostId, seed)
+      hostIds.set(seed, hostId)
+    }
+    result.set(cidr, hostIds)
+  }
+  return result
+}
+
+/** First host id from the seed's hash slot (wrapping) that is not taken. */
+function probeClientHost(seed, usable, taken) {
+  const start = Number(digest(seed) % BigInt(usable.length))
+  for (let j = 0; j < usable.length; j++) {
+    const candidate = usable[(start + j) % usable.length]
+    if (!taken.has(candidate)) return candidate
+  }
+  return null
+}
+
+/**
+ * {profiles, state?, prune?} -> {profiles (with ip), state, allocated,
+ * released}. Only pass prune: true when profiles lists every client of the
+ * inventory: a saved seed the payload does not list is then freed.
+ */
 export function assignClientIps(input) {
   const profiles = input?.profiles
   if (!Array.isArray(profiles)) throw new Error('profiles is required')
+  const prune = input.prune ?? false
+  if (typeof prune !== 'boolean') {
+    throw new Error(`prune must be true or false, got ${prune}`)
+  }
+  const saved = parseClientIpState(input.state)
+  if (prune && profiles.length === 0 && saved.size > 0) {
+    throw new Error('refusing to free every saved client IP: no profiles')
+  }
 
-  const groups = new Map()
-  profiles.forEach((profile, index) => {
+  const live = new Map()
+  const keys = profiles.map((profile, index) => {
     const seed = clientIpSeed(profile, index)
-    const subnet = profile.subnet
-    if (!subnet) {
+    if (!profile.subnet) {
       throw new Error(`profile ${seed} missing subnet`)
     }
-    if (!groups.has(subnet)) groups.set(subnet, [])
-    groups.get(subnet).push({ index, profile, seed })
+    const net = parseCidr(profile.subnet)
+    if (!live.has(net.cidr)) live.set(net.cidr, new Set())
+    live.get(net.cidr).add(seed)
+    return { net, seed }
   })
 
-  const ips = new Array(profiles.length)
-
-  for (const [subnet, items] of groups) {
-    const net = parseCidr(subnet)
-    const usable = usableHostIds(net.size)
-    const taken = new Set()
-    const ipBySeed = new Map()
-    const sorted = [...items].sort((a, b) => {
-      if (a.seed < b.seed) return -1
-      if (a.seed > b.seed) return 1
-      return a.index - b.index
-    })
-
-    for (const { index, seed } of sorted) {
-      if (ipBySeed.has(seed)) {
-        ips[index] = ipBySeed.get(seed)
-        continue
+  const subnets = new Map()
+  const allocated = []
+  const released = []
+  const cidrs = [...new Set([...saved.keys(), ...live.keys()])]
+  for (const cidr of cidrs.sort(compareCidrs)) {
+    const net = parseCidr(cidr)
+    const ipOf = (hostId) => formatIpv4(net.network + hostId)
+    const seeds = live.get(cidr) ?? new Set()
+    const hostIds = new Map()
+    const previous = [...(saved.get(cidr) ?? [])]
+    for (const [seed, hostId] of previous.sort(([a], [b]) =>
+      compareStrings(a, b),
+    )) {
+      if (prune && !seeds.has(seed)) {
+        released.push({ subnet: cidr, seed, ip: ipOf(hostId) })
+      } else {
+        hostIds.set(seed, hostId)
       }
-
-      const start = Number(digest(seed) % BigInt(usable.length))
-      let hostId = null
-      for (let j = 0; j < usable.length; j++) {
-        const candidate = usable[(start + j) % usable.length]
-        if (!taken.has(candidate)) {
-          taken.add(candidate)
-          hostId = candidate
-          break
-        }
-      }
-      if (hostId === null) {
-        throw new Error(`subnet ${net.cidr} exhausted while assigning ${seed}`)
-      }
-      const ip = formatIpv4(net.network + hostId)
-      ipBySeed.set(seed, ip)
-      ips[index] = ip
     }
+
+    const fresh = [...seeds].filter((seed) => !hostIds.has(seed))
+    if (fresh.length > 0) {
+      const usable = usableHostIds(net.size)
+      const taken = new Set(hostIds.values())
+      for (const seed of fresh.sort(compareStrings)) {
+        const hostId = probeClientHost(seed, usable, taken)
+        if (hostId === null) {
+          throw new Error(`subnet ${cidr} exhausted while assigning ${seed}`)
+        }
+        taken.add(hostId)
+        hostIds.set(seed, hostId)
+        allocated.push({ subnet: cidr, seed, ip: ipOf(hostId) })
+      }
+    }
+    if (hostIds.size > 0) subnets.set(cidr, { net, hostIds })
+  }
+
+  const state = { version: CLIENT_IP_STATE_VERSION, subnets: {} }
+  for (const [cidr, { net, hostIds }] of subnets) {
+    state.subnets[cidr] = Object.fromEntries(
+      [...hostIds]
+        .sort(([a], [b]) => compareStrings(a, b))
+        .map(([seed, hostId]) => [seed, formatIpv4(net.network + hostId)]),
+    )
   }
 
   return {
-    profiles: profiles.map((profile, index) => ({
-      ...profile,
-      ip: ips[index],
-    })),
+    profiles: profiles.map((profile, index) => {
+      const { net, seed } = keys[index]
+      const hostId = subnets.get(net.cidr).hostIds.get(seed)
+      return { ...profile, ip: formatIpv4(net.network + hostId) }
+    }),
+    state,
+    allocated,
+    released,
+  }
+}
+
+/**
+ * client-ips with the state kept in a JSON file: a missing file means
+ * nothing is saved yet. The file is rewritten (atomically) only when it
+ * changes.
+ */
+export function assignClientIpsWithStateFile(input, path) {
+  if (input?.state !== undefined) {
+    throw new Error(
+      'pass the client IP state in the payload or --state, not both',
+    )
+  }
+  let before = null
+  try {
+    before = readFileSync(path, 'utf8')
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
+  }
+  let state
+  if (before !== null) {
+    try {
+      state = JSON.parse(before)
+    } catch (err) {
+      throw new Error(`${path}: ${err.message}`)
+    }
+    parseClientIpState(state, path)
+  }
+
+  const result = assignClientIps({ ...input, state })
+  const text = `${JSON.stringify(result.state, null, 2)}\n`
+  const changed = text !== before
+  if (changed) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const temp = `${path}.${process.pid}.tmp`
+    writeFileSync(temp, text, { mode: 0o600 })
+    renameSync(temp, path)
+  }
+  return {
+    profiles: result.profiles,
+    allocated: result.allocated,
+    released: result.released,
+    changed,
+    created: before === null,
   }
 }
 
@@ -558,6 +729,245 @@ export function assignLinks(input) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(`self-check failed: ${message}`)
+}
+
+function fails(fn) {
+  try {
+    fn()
+  } catch {
+    return true
+  }
+  return false
+}
+
+/** Saved client IPs: adding or removing a device never moves anyone else. */
+function selfCheckSavedClientIps() {
+  const subnet = '10.20.30.0/24'
+  const device = (user, name, net = subnet) =>
+    CLIENT_POLICIES.map((policy) => ({
+      user,
+      device: name,
+      policy,
+      subnet: net,
+    }))
+  const ipsOf = (result) =>
+    Object.fromEntries(result.profiles.map((p) => [clientIpSeed(p), p.ip]))
+  const seedsOf = (rows) =>
+    rows
+      .map((row) => row.seed)
+      .sort()
+      .join(' ')
+  const unchanged = (ips, expected, what) => {
+    for (const [seed, ip] of Object.entries(expected)) {
+      assert(
+        ips[seed] === ip,
+        `${what} moved ${seed} from ${ip} to ${ips[seed]}`,
+      )
+    }
+  }
+  const family = [
+    ...device('andrei', 'iphone'),
+    ...device('andrei', 'macbook'),
+    ...device('karina', 'iphone'),
+    ...device('marina', 'ipad'),
+  ]
+
+  // Plain hash-and-probe, as before the state existed: an inventory with
+  // nothing saved (new, or upgrading) must get exactly these.
+  const pinned = {
+    'andrei|iphone|direct': '10.20.30.204',
+    'andrei|iphone|full': '10.20.30.80',
+    'andrei|macbook|direct': '10.20.30.173',
+    'andrei|macbook|full': '10.20.30.174',
+    'karina|iphone|direct': '10.20.30.214',
+    'karina|iphone|full': '10.20.30.81',
+    'marina|ipad|direct': '10.20.30.123',
+    'marina|ipad|full': '10.20.30.243',
+  }
+  const fresh = assignClientIps({ profiles: family })
+  unchanged(ipsOf(fresh), pinned, 'a first run with nothing saved')
+  assert(
+    seedsOf(fresh.allocated) === Object.keys(pinned).sort().join(' '),
+    'a first run allocates every seed',
+  )
+  const again = assignClientIps({
+    profiles: [...family].reverse(),
+    state: fresh.state,
+    prune: true,
+  })
+  unchanged(ipsOf(again), pinned, 'a rerun')
+  assert(
+    again.allocated.length === 0 && again.released.length === 0,
+    'a rerun allocates and frees nothing',
+  )
+  assert(
+    JSON.stringify(again.state) === JSON.stringify(fresh.state),
+    'a rerun leaves the state as it was',
+  )
+
+  // alice sorts before everyone, and alice|phone|direct starts on
+  // andrei|iphone|direct's slot, so hash-and-probe alone would move andrei.
+  const alice = device('alice', 'phone')
+  const withAlice = [...family, ...alice]
+  assert(
+    alice.every((p) => Object.keys(pinned).every((s) => clientIpSeed(p) < s)),
+    'alice must sort first',
+  )
+  const hashOnly = ipsOf(assignClientIps({ profiles: withAlice }))
+  assert(
+    hashOnly['alice|phone|direct'] === pinned['andrei|iphone|direct'],
+    'alice|phone|direct must start on andrei|iphone|direct',
+  )
+  assert(
+    hashOnly['andrei|iphone|direct'] !== pinned['andrei|iphone|direct'],
+    'without a state, adding alice must move andrei|iphone|direct',
+  )
+  const added = assignClientIps({
+    profiles: withAlice,
+    state: fresh.state,
+    prune: true,
+  })
+  unchanged(ipsOf(added), pinned, 'adding a device')
+  assert(
+    seedsOf(added.allocated) === 'alice|phone|direct alice|phone|full',
+    'adding a device allocates only its seeds',
+  )
+  assert(added.released.length === 0, 'adding a device frees nothing')
+  assert(
+    new Set(Object.values(ipsOf(added))).size === 10,
+    'the added device gets free IPs',
+  )
+
+  // Removing a device someone had probed past: an inventory that started
+  // with alice, so andrei|iphone|direct sits one slot after its own.
+  const hadAlice = assignClientIps({ profiles: withAlice })
+  const hadAliceIps = ipsOf(hadAlice)
+  assert(
+    hadAliceIps['andrei|iphone|direct'] !== pinned['andrei|iphone|direct'],
+    'andrei|iphone|direct must start displaced by alice',
+  )
+  const removed = assignClientIps({
+    profiles: family,
+    state: hadAlice.state,
+    prune: true,
+  })
+  const others = Object.fromEntries(
+    Object.keys(pinned).map((seed) => [seed, hadAliceIps[seed]]),
+  )
+  unchanged(ipsOf(removed), others, 'removing a device')
+  assert(
+    seedsOf(removed.released) === 'alice|phone|direct alice|phone|full',
+    'removing a device frees its seeds',
+  )
+  assert(removed.allocated.length === 0, 'removing a device allocates nothing')
+  assert(
+    Object.keys(removed.state.subnets[subnet]).every(
+      (seed) => !seed.startsWith('alice|'),
+    ),
+    'freed seeds leave the state',
+  )
+  const back = assignClientIps({
+    profiles: withAlice,
+    state: removed.state,
+    prune: true,
+  })
+  unchanged(ipsOf(back), hadAliceIps, 're-adding the removed device')
+
+  // Without prune (a partial run), unlisted seeds and subnets stay saved.
+  const otherSubnet = '10.20.31.0/24'
+  const both = assignClientIps({
+    profiles: [...withAlice, ...device('karina', 'iphone', otherSubnet)],
+  })
+  const partial = assignClientIps({
+    profiles: device('karina', 'iphone'),
+    state: both.state,
+  })
+  assert(
+    JSON.stringify(partial.state) === JSON.stringify(both.state),
+    'a partial run keeps every saved seed',
+  )
+  assert(partial.released.length === 0, 'a partial run frees nothing')
+  const pruned = assignClientIps({
+    profiles: withAlice,
+    state: both.state,
+    prune: true,
+  })
+  assert(
+    !(otherSubnet in pruned.state.subnets),
+    'a full run drops a subnet nobody uses any more',
+  )
+  unchanged(ipsOf(pruned), hadAliceIps, 'dropping another subnet')
+
+  // A broken state fails loudly instead of being reassigned.
+  const saved = (seeds) => ({
+    version: CLIENT_IP_STATE_VERSION,
+    subnets: { [subnet]: seeds },
+  })
+  const broken = {
+    'an IP outside its subnet': saved({
+      'andrei|iphone|direct': '10.20.31.204',
+    }),
+    'the server address': saved({ 'andrei|iphone|direct': '10.20.30.1' }),
+    'one IP for two seeds': saved({
+      'andrei|iphone|direct': '10.20.30.9',
+      'karina|iphone|direct': '10.20.30.9',
+    }),
+    'an unknown version': { version: 2, subnets: {} },
+    'a subnet not written as its network': {
+      version: CLIENT_IP_STATE_VERSION,
+      subnets: { '10.20.30.7/24': {} },
+    },
+  }
+  for (const [what, state] of Object.entries(broken)) {
+    assert(
+      fails(() => assignClientIps({ profiles: family, state })),
+      `a state with ${what} must fail`,
+    )
+  }
+  assert(
+    fails(() =>
+      assignClientIps({ profiles: [], state: fresh.state, prune: true }),
+    ),
+    'pruning everything because no profiles came must fail',
+  )
+
+  // The state file: created on the first run, rewritten only on change.
+  const root = mkdtempSync(join(tmpdir(), 'wormhole-client-ips-'))
+  try {
+    const file = join(root, 'development', 'client-ips.json')
+    const first = assignClientIpsWithStateFile({ profiles: family }, file)
+    assert(
+      first.changed && first.created,
+      'the first run creates the state file',
+    )
+    unchanged(ipsOf(first), pinned, 'the first file run')
+    assert(
+      readFileSync(file, 'utf8') ===
+        `${JSON.stringify(fresh.state, null, 2)}\n`,
+      'the state file holds the saved IPs',
+    )
+    const second = assignClientIpsWithStateFile(
+      { profiles: family, prune: true },
+      file,
+    )
+    assert(
+      !second.changed && !second.created,
+      'an unchanged state is not rewritten',
+    )
+    const third = assignClientIpsWithStateFile(
+      { profiles: withAlice, prune: true },
+      file,
+    )
+    assert(third.changed, 'a new device updates the state file')
+    unchanged(ipsOf(third), pinned, 'adding a device through the file')
+    writeFileSync(file, '{')
+    assert(
+      fails(() => assignClientIpsWithStateFile({ profiles: family }, file)),
+      'a corrupt state file must fail',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 }
 
 export function selfCheck() {
@@ -710,6 +1120,8 @@ export function selfCheck() {
       sameDeviceAcrossPaths.profiles[1].ip,
     'a device keeps one IP in a subnet across entry/exit for a policy',
   )
+
+  selfCheckSavedClientIps()
 
   const two = assignFakeipRanges({ profiles: ['ru', 'non-ru'] })
   const twoAgain = assignFakeipRanges({ profiles: ['non-ru', 'ru', 'ru'] })
@@ -871,6 +1283,7 @@ function isCli() {
 
 const USAGE =
   'Usage: node scripts/assign_vpn_addresses.mjs <subnets|client-ips|fakeip|links> < payload.json\n' +
+  '       node scripts/assign_vpn_addresses.mjs client-ips --state <file> < payload.json\n' +
   '       node scripts/assign_vpn_addresses.mjs --self-check\n'
 
 const OPERATIONS = {
@@ -878,6 +1291,22 @@ const OPERATIONS = {
   'client-ips': assignClientIps,
   fakeip: assignFakeipRanges,
   links: assignLinks,
+}
+
+/** client-ips [--state file | --state=file] -> the state file path or null. */
+function stateFileArg(args) {
+  let path = null
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--state') {
+      path = args[++i] ?? ''
+    } else if (args[i].startsWith('--state=')) {
+      path = args[i].slice('--state='.length)
+    } else {
+      throw new Error(`unknown client-ips argument: ${args[i]}`)
+    }
+  }
+  if (path === '') throw new Error('--state needs a file path')
+  return path
 }
 
 if (isCli()) {
@@ -897,9 +1326,15 @@ if (isCli()) {
       process.stderr.write(USAGE)
       process.exit(1)
     }
+    const statePath =
+      args[0] === 'client-ips' ? stateFileArg(args.slice(1)) : null
     const raw = (await readStdin()).trim()
     if (!raw) throw new Error('stdin JSON payload is required')
-    process.stdout.write(`${JSON.stringify(operation(JSON.parse(raw)))}\n`)
+    const payload = JSON.parse(raw)
+    const result = statePath
+      ? assignClientIpsWithStateFile(payload, statePath)
+      : operation(payload)
+    process.stdout.write(`${JSON.stringify(result)}\n`)
   } catch (err) {
     console.error(`error: ${err.message}`)
     process.exit(1)

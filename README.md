@@ -126,7 +126,7 @@ node scripts/check_site.mjs --profile non-ru --json https://ozon.ru/
 
 ### VPN subnets
 
-AmneziaWG and WireGuard `/24`s are computed from the inventory directory name plus each host name (`development|ru-1|awg`, …). Client tunnel IPs are hashed from `user|device|policy` (`direct` or `full`), not from the short config filename. Set reserved LAN ranges in inventory so allocated subnets never overlap them:
+AmneziaWG and WireGuard `/24`s are computed from the inventory directory name plus each host name (`development|ru-1|awg`, …). Set reserved LAN ranges in inventory so allocated subnets never overlap them:
 
 ```yaml
 all:
@@ -136,6 +136,21 @@ all:
 ```
 
 If a host still has `awg.subnet` / `wg.subnet`, those values are kept (production can stay pinned until you delete the keys).
+
+Client tunnel IPs belong to `user|device|policy` (`direct` or `full`), not to the short config filename. A device gets one IP per policy in each exit's subnet, the same on every entry node. The playbook saves them in `ansible/local/<inventory>/client-ips.json`, next to `keys/`:
+
+```json
+"10.180.78.0/24": {
+  "andrei|slate|direct": "10.180.78.244",
+  "andrei|slate|full": "10.180.78.147"
+}
+```
+
+- A device keeps its IPs for as long as it is listed. A new device starts at the slot its hash picks and takes the next free one, so adding or removing a device never changes anyone else's `Address`.
+- A run over every inventory host frees the IPs of devices that no host lists any more. A `--limit` run, or one where a host failed, only adds IPs.
+- With no file, IPs come from the hash alone, as before the file existed, so the first run after upgrading saves the IPs that are already deployed. Make that run before you add or remove devices: in a run that does both, the hash alone could still move someone.
+- Keep the file with `keys/`. If it is lost, the next run starts over from the hash, and anyone whose IP then differs has to re-import their configs.
+- To give a device a new IP, delete its lines and re-run. If the file can't be read, or an entry is outside its subnet, on a reserved address (`.0`, `.1`, `.53`, `.255`) or shared by two devices, the playbook fails instead of reassigning anyone.
 
 ### FakeIP ranges
 
@@ -236,7 +251,7 @@ rules/
 
 scripts/
   compose_rules.mjs             # profile → include/direct/hop/always_direct; writes sing-box JSON
-  assign_vpn_addresses.mjs      # deterministic AWG/WG subnets, client IPs, FakeIP slices, node links
+  assign_vpn_addresses.mjs      # deterministic AWG/WG subnets, FakeIP slices, node links; saved client IPs
   port_forwards.mjs             # validate port forwards, resolve them to device tunnel IPs
   pack_user_configs.mjs         # AES-256 zip per user config tree
   check_site.mjs                # client-vantage miniooni probe
@@ -258,12 +273,14 @@ ansible/
       vault.yml                 # Secrets (encrypted after setup)
   inventories/<name>/           # Live inventories (gitignored)
   local/<name>/                 # Generated artifacts
+    client-ips.json             # Saved client tunnel IPs (see VPN subnets)
     configs/{user}/{device}/    # Client configs and per-user AES-256 zips
     keys/                       # Server and client private keys
     rulesets/{host}/            # Compiled profile / include / direct / always_direct rule-sets
   roles/wormhole/
     tasks/main.yml              # Installs Docker, TLS certs, deploys sing-box
     tasks/assign-vpn-subnets.yml # Localhost Node allocator for AWG/WG and FakeIP
+    tasks/assign-client-ips.yml # Client profile matrix and saved client IPs, once per play
     tasks/expand-vpn-users.yml  # user_devices × users → vpn_clients
     tasks/compose-rules.yml     # Localhost Node compose for this host
     tasks/links.yml             # Node link pairs, allocation, link keys
