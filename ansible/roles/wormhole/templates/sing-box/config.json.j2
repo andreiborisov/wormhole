@@ -279,16 +279,19 @@
         "action": "route",
         "outbound": "direct-lo"
       },
+{# Before the 127.0.0.0/8 rule: the WireGuard endpoint hands connections to
+   its own addresses (the DNS in WireGuard client configs) to the router as
+   127.0.0.1, which that rule would send to a port nothing listens on. #}
+      {
+        "inbound": {{ _vpn_inbounds | to_json }},
+        "port": [53],
+        "action": "hijack-dns"
+      },
       {
         "ip_cidr": ["127.0.0.0/8"],
         "port": [53],
         "action": "route",
         "outbound": "direct-lo"
-      },
-      {
-        "inbound": {{ _vpn_inbounds | to_json }},
-        "port": [53],
-        "action": "hijack-dns"
       }{% if _sniff_always_direct_vpn %},
       {
         "type": "logical",
