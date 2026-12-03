@@ -273,12 +273,6 @@
     },
     "final": "direct",
     "rules": [
-      {
-        "inbound": ["tunnel-in"],
-        "port": [53],
-        "action": "route",
-        "outbound": "direct-lo"
-      },
 {# Before the 127.0.0.0/8 rule: the WireGuard endpoint hands connections to
    its own addresses (the DNS in WireGuard client configs) to the router as
    127.0.0.1, which that rule would send to a port nothing listens on. #}
@@ -287,6 +281,10 @@
         "port": [53],
         "action": "hijack-dns"
       },
+{# Also takes peers' DNS for this node's resolver (upstream-tunnel-<peer>
+   over Hysteria2 arrives on tunnel-in for dns.local_server). Any other DNS
+   from a peer, such as a VLESS client's own 1.1.1.1, leaves like the rest
+   of its traffic: direct-lo reaches only loopback. #}
       {
         "ip_cidr": ["127.0.0.0/8"],
         "port": [53],
