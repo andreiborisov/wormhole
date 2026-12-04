@@ -49,6 +49,30 @@ awg_tcp_redirect:
 # BBR levels), so they run 500. 0 keeps BBR. Upload keeps BBR.
 hysteria2:
   down_mbps: 0
+# How this node reaches its peers: the protocol of its peer-<peer> sing-box
+# outbounds. Every node accepts both, AnyTLS on peer_link.port (TCP) and
+# Hysteria2 on hysteria2.port (UDP), so each host can switch on its own.
+#   anytls     AnyTLS over TCP with Reality. The kernel does TCP (TSO/GRO,
+#              no per-packet QUIC in Go), so on single-vCPU dev nodes the
+#              entry's sing-box used 8-12% CPU instead of 35-46%, and an AWG
+#              client crossing ru->fr got ~520-580 Mbit/s both ways instead
+#              of ~290-460 under Brutal 500 (~195 under Brutal 200). It has
+#              no fixed send rate to tune.
+#              Reality answers a probe of the port with the real certificate
+#              of `domain`, and the dialing node checks its peer's key (the
+#              Hysteria2 outbound accepts any certificate).
+#   hysteria2  QUIC with Brutal (hysteria2.down_mbps) or BBR. Keep it for a
+#              path that drops or throttles long TCP connections.
+# Reality reuses the node's VLESS keypair and short ID, and the password is
+# vault_hysteria2_password. min_idle_session keeps up to that many idle TLS
+# sessions to each peer open instead of closing them after 30 s, so a new
+# connection usually skips the handshake.
+peer_link:
+  transport: anytls
+  port: 8443
+  domain: 'www.microsoft.com'
+  handshake_port: 443
+  min_idle_session: 3
 awg:
   port: 51820
 # Node links: one point-to-point AmneziaWG interface (link-<peer>) per pair

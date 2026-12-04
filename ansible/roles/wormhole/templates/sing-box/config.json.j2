@@ -49,7 +49,11 @@
 {
   "dns": {
     "final": "upstream-local",
+{# sing-box 1.14 keys its DNS cache by server, which this option did before;
+   1.14 deprecates it and 1.15 refuses it. #}
+{% if image_tags.sing_box | regex_replace('^v', '') is version('1.14', '<') %}
     "independent_cache": true,
+{% endif %}
     "rules": [
       {
         "query_type": ["HTTPS", "AAAA"],
@@ -175,6 +179,30 @@
         "certificate_path": "/etc/sing-box/tls/cert.pem",
         "key_path": "/etc/sing-box/tls/key.pem"
       }
+    },
+{# Peers that dial with peer_link.transport: anytls. No user name, so no
+   auth_user rule (those are VLESS clients') can match a peer. #}
+    {
+      "type": "anytls",
+      "tag": "peer-in",
+      "listen": "0.0.0.0",
+      "listen_port": {{ peer_link.port | int }},
+      "users": [
+        { "password": "{{ vault_hysteria2_password }}" }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "{{ peer_link.domain }}",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "{{ peer_link.domain }}",
+            "server_port": {{ peer_link.handshake_port | int }}
+          },
+          "private_key": "{{ vless.private_key }}",
+          "short_id": ["{{ vless.short_id }}"]
+        }
+      }
     }{% if (_vless_clients | length) > 0 %},
     {
       "type": "vless",
@@ -224,6 +252,30 @@
       "bind_interface": "lo"
     },
 {% for peer in deterministic_peers %}
+{% if peer_link.transport == 'anytls' %}
+{%- set _link = peer_link_peers[peer] %}
+    {
+      "tag": "peer-{{ peer }}",
+      "type": "anytls",
+      "server": "{{ hostvars[peer]['ansible_host'] }}",
+      "server_port": {{ _link.port }},
+      "password": "{{ vault_hysteria2_password }}",
+      "min_idle_session": {{ peer_link.min_idle_session | int }},
+      "tls": {
+        "enabled": true,
+        "server_name": "{{ _link.domain }}",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "{{ _link.public_key }}",
+          "short_id": "{{ _link.short_id }}"
+        }
+      }
+    }{% if not loop.last %},{% endif %}
+{% else %}
     {
       "tag": "peer-{{ peer }}",
       "type": "hysteria2",
@@ -238,6 +290,7 @@
         "insecure": true
       }
     }{% if not loop.last %},{% endif %}
+{% endif %}
 {% endfor %}
   ],
   "route": {
@@ -282,7 +335,7 @@
         "action": "hijack-dns"
       },
 {# Also takes peers' DNS for this node's resolver (upstream-tunnel-<peer>
-   over Hysteria2 arrives on tunnel-in for dns.local_server). Any other DNS
+   arrives on peer-in or tunnel-in for dns.local_server). Any other DNS
    from a peer, such as a VLESS client's own 1.1.1.1, leaves like the rest
    of its traffic: direct-lo reaches only loopback. #}
       {

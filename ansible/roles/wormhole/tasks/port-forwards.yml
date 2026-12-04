@@ -43,6 +43,7 @@
           {'port': awg.port | int, 'label': 'AmneziaWG'},
           {'port': wg.port | int, 'label': 'WireGuard'},
           {'port': hysteria2.port | int, 'label': 'Hysteria2'},
+          {'port': peer_link.port | int, 'label': 'the AnyTLS peer link'},
           {'port': vless.port | int, 'label': 'VLESS'}
         ] -%}
         {%- if awg_tcp_redirect.enabled -%}

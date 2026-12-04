@@ -269,18 +269,57 @@
     - wg-keys
     - client-configs
 
-- name: Prepare VLESS Reality keys and client credentials
+# Every node gets a Reality keypair: its VLESS inbound and its AnyTLS peer
+# link inbound both use it.
+- name: Prepare Reality keys
   ansible.builtin.include_tasks:
     file: vless-reality-keys.yml
     apply:
       tags:
         - vless-keys
         - client-configs
-  when:
-    - (vpn_clients | default([]) | length) > 0
   tags:
     - vless-keys
     - client-configs
+
+- name: Assert the peer link transport is known
+  ansible.builtin.assert:
+    that:
+      - peer_link.transport in ['anytls', 'hysteria2']
+    fail_msg: peer_link.transport must be anytls or hysteria2, not {{ peer_link.transport }}.
+    quiet: true
+
+# An anytls peer link dials each peer with that peer's Reality key. Read it
+# from the controller's key files, so a --limit run that leaves the peer out
+# still has it.
+- name: Assert peers have Reality keys
+  ansible.builtin.assert:
+    that:
+      - (keys_dir ~ '/vless/' ~ item ~ '/reality_public.key') is file
+      - (keys_dir ~ '/vless/' ~ item ~ '/reality_short_id') is file
+    fail_msg: >-
+      Peer {{ item }} has no Reality key in {{ keys_dir }}/vless/{{ item }}
+      yet. Run the playbook on {{ item }} too, or set peer_link.transport:
+      hysteria2 on {{ inventory_hostname }}.
+    quiet: true
+  loop: '{{ stable_peers }}'
+  when: peer_link.transport == 'anytls'
+
+- name: Build peer link facts
+  ansible.builtin.set_fact:
+    peer_link_peers: >-
+      {%- set result = {} -%}
+      {%- for peer in stable_peers -%}
+        {%- set _theirs = hostvars[peer].peer_link | default({}) -%}
+        {%- set _ = result.update({peer: {
+          'port': _theirs.port | default(peer_link.port) | int,
+          'domain': _theirs.domain | default(peer_link.domain),
+          'public_key': lookup('file', keys_dir ~ '/vless/' ~ peer ~ '/reality_public.key') | trim,
+          'short_id': lookup('file', keys_dir ~ '/vless/' ~ peer ~ '/reality_short_id') | trim
+        }}) -%}
+      {%- endfor -%}
+      {{ result }}
+  when: peer_link.transport == 'anytls'
 
 # ── TLS certificate (server-side, each node generates its own) ───────────────
 
