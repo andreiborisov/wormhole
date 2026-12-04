@@ -321,6 +321,31 @@
       {{ result }}
   when: peer_link.transport == 'anytls'
 
+# ── Egress shaping ────────────────────────────────────────────────────────────
+
+- name: Resolve the egress shaping interface
+  ansible.builtin.set_fact:
+    egress_shaping_interface: >-
+      {{ egress_shaping.interface or ansible_facts['default_ipv4']['interface'] | default('') }}
+
+- name: Assert the egress shaping interface exists
+  ansible.builtin.assert:
+    that:
+      - egress_shaping_interface in ansible_facts['interfaces']
+    fail_msg: >-
+      egress_shaping.mbps is set, but this host has no interface
+      '{{ egress_shaping_interface }}'. Set egress_shaping.interface.
+    quiet: true
+  when: egress_shaping.mbps | int > 0
+
+# The router's first tc call would load it too; loading it here fails the
+# run on a host whose kernel has no cake.
+- name: Load sch_cake for egress shaping
+  community.general.modprobe:
+    name: sch_cake
+    state: present
+  when: egress_shaping.mbps | int > 0
+
 # ── TLS certificate (server-side, each node generates its own) ───────────────
 
 - name: Generate TLS private key

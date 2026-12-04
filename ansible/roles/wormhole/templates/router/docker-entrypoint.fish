@@ -20,6 +20,9 @@
 # interfaces they name, and removes wormhole-managed leftovers: rules with a
 # preference in the link id range and routes with ROUTE_PROTO.
 #
+# With egress shaping on, the loop also keeps cake as the WAN interface's
+# root qdisc, at SHAPE_MBPS.
+#
 # The first poll loads nftables so the healthcheck can pass. amneziawg
 # and sing-box wait on that, then create the interfaces later polls
 # wait for — do not require those ifaces for healthy or compose
@@ -41,6 +44,14 @@ set -g ROUTING_FILE /etc/wormhole/routing
 set -g ROUTE_PROTO {{ awg_link.route_proto | int }}
 set -g LINK_MIN {{ awg_link.id_base | int }}
 set -g LINK_MAX {{ (awg_link.id_base | int) + (awg_link.id_count | int) - 1 }}
+
+# Egress shaping (0: off). The cake qdisc gets ROUTE_PROTO in hex as its
+# handle, so turning shaping off removes it and leaves a qdisc set by hand
+# alone. tc reports cake's rate in bytes/s.
+set -g SHAPE_MBPS {{ egress_shaping.mbps | int }}
+set -g SHAPE_IF '{{ egress_shaping_interface }}'
+set -g SHAPE_HANDLE (printf '%x:' $ROUTE_PROTO)
+set -g SHAPE_RATE (math $SHAPE_MBPS \* 125000)
 
 function nft_ok
   nft list table ip wormhole >/dev/null 2>&1
@@ -216,6 +227,34 @@ function routing_sync
   routes_sync
 end
 
+# ── Egress shaping ────────────────────────────────────────────────────────────
+
+function shaping_root
+  tc -j qdisc show dev $SHAPE_IF root 2>/dev/null
+end
+
+function shaping_ok
+  set -l root (shaping_root)
+  string match -q "*\"handle\":\"$SHAPE_HANDLE\"*" -- $root
+  and string match -qr "\"bandwidth\":$SHAPE_RATE"'[,}]' -- $root
+end
+
+function apply_shaping
+  echo "Shaping $SHAPE_IF egress to $SHAPE_MBPS Mbit/s with cake..."
+  tc qdisc replace dev $SHAPE_IF root handle $SHAPE_HANDLE cake bandwidth {$SHAPE_MBPS}mbit besteffort
+  or return 1
+  tc qdisc show dev $SHAPE_IF root
+end
+
+# Removes the cake qdisc an earlier run set; the kernel attaches its default.
+function clear_shaping
+  test -n "$SHAPE_IF"; or return 0
+  string match -q "*\"handle\":\"$SHAPE_HANDLE\"*" -- (shaping_root)
+  or return 0
+  tc qdisc del dev $SHAPE_IF root
+  and echo "Shaping removed from $SHAPE_IF."
+end
+
 # Interfaces the routing file names (node links), watched like awg-in.
 set -g ROUTING_IFS (routing_lines route | string match -rg '(?:^|\s)dev\s+(\S+)')
 set -g ROUTING_ACTIVE (count (routing_lines rule) (routing_lines route))
@@ -223,14 +262,17 @@ set -g ROUTING_ACTIVE (count (routing_lines rule) (routing_lines route))
 function sync
   nft_ok; or apply_nftables
   policy_ok; or apply_policy
-  # Node-link rules and routes don't wait for awg-in or the TUN.
-  set -l routing_status 0
+  # Node-link rules and routes, and shaping, don't wait for awg-in or the TUN.
+  set -l other_status 0
   if test $ROUTING_ACTIVE -gt 0
-    routing_sync; or set routing_status 1
+    routing_sync; or set other_status 1
+  end
+  if test $SHAPE_MBPS -gt 0
+    shaping_ok; or apply_shaping; or set other_status 1
   end
   tun_up; or return 1
   routes_ok; or apply_routes; or return 1
-  return $routing_status
+  return $other_status
 end
 
 # "<ifindex> …" for every watched interface, from sysfs; builtins only, no fork.
@@ -252,6 +294,10 @@ apply_nftables
 # Likewise clear managed rules and routes an older routing file left behind
 # (a removed link, say), even when this one lists none.
 routing_sync
+
+# A change to SHAPE_MBPS restarts this container. Turned off, shaping is
+# removed here; turned on, the first sync sets it.
+test $SHAPE_MBPS -gt 0; or clear_shaping
 
 echo "Waiting for $AWG_IF and $TUN_IF..."
 set -l seen ''

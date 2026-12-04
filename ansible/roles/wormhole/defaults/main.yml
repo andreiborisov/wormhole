@@ -73,6 +73,21 @@ peer_link:
   domain: 'www.microsoft.com'
   handshake_port: 443
   min_idle_session: 3
+# cake as the root qdisc of `interface` (default: the IPv4 default route's),
+# shaping everything this node sends to `mbps` Mbit/s (0: off). It is for a
+# node whose provider caps its egress behind a deep buffer: a little below
+# the cap, it moves the queue into cake, which keeps it short and lets small
+# flows pass big ones. On dev, fr's egress was capped at ~710-800
+# Mbit/s, and a download over the AnyTLS peer link raised every RTT across it
+# from ~50 to ~115 ms. With fr at 680 it stayed at ~51 ms, at ~618 Mbit/s
+# instead of ~766 (700 crept up in one round of three, 730 in all three). It
+# caps all of the node's egress, its clients' downloads included, so leave it
+# off where only the path to some places is slow. The router container keeps
+# the qdisc in place and removes it when set back to 0. See README
+# "Throughput tuning" for how to check a node and pick the rate.
+egress_shaping:
+  mbps: 0
+  interface: ''
 awg:
   port: 51820
 # Node links: one point-to-point AmneziaWG interface (link-<peer>) per pair

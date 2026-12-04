@@ -39,6 +39,11 @@ all:
         - 'ru-1'
       users:
         - example
+      # cake on everything this node sends, a little below its provider's
+      # egress cap (README "Throughput tuning"). Off by default. An exit's
+      # egress carries its peers' downloads.
+      # egress_shaping:
+      #   mbps: 680
       # Two hops: the device's tunnel enters ru-1, and de-1 reaches it over
       # the ru-1 <-> de-1 node link this entry creates.
       # port_forwards:
