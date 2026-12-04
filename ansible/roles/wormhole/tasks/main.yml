@@ -87,7 +87,7 @@
     # queue inflates RTT). Under BBR a deeper buffer only lets the receiver
     # decrypt more of the peer's duplicates, so keep the kernel default.
     - name: net.core.rmem_default
-      value: "{{ '2097152' if (hysteria2.down_mbps | default(0) | int) > 0 else '212992' }}"
+      value: "{{ '2097152' if peer_link.transport == 'hysteria2' and (hysteria2.down_mbps | default(0) | int) > 0 else '212992' }}"
     - { name: net.core.netdev_max_backlog, value: '250000' }
     # TCP tuning
     - { name: net.ipv4.tcp_syncookies, value: '1' }
@@ -346,7 +346,7 @@
     state: present
   when: egress_shaping.mbps | int > 0
 
-# ── TLS certificate (server-side, each node generates its own) ───────────────
+# ── TLS certificate (Hysteria2 inbound only, each node generates its own) ─────
 
 - name: Generate TLS private key
   community.crypto.openssl_privatekey:
@@ -354,6 +354,7 @@
     type: RSA
     size: 4096
     mode: '0600'
+  when: "'hysteria2' in peer_link_inbounds"
 
 - name: Generate certificate signing request
   community.crypto.openssl_csr:
@@ -365,6 +366,7 @@
     basic_constraints:
       - 'CA:TRUE'
     basic_constraints_critical: true
+  when: "'hysteria2' in peer_link_inbounds"
 
 - name: Generate self-signed TLS certificate
   community.crypto.x509_certificate:
@@ -373,6 +375,7 @@
     csr_path: '{{ deploy_dir }}/sing-box/tls/csr.pem'
     provider: selfsigned
     selfsigned_not_after: '+3650d'
+  when: "'hysteria2' in peer_link_inbounds"
 
 # ── Rule catalog (localhost compose) ─────────────────────────────────────────
 

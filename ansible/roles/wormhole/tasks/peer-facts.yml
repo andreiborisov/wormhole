@@ -18,3 +18,17 @@
     fail_msg: '{{ inventory_hostname }} lists peer {{ item }}, which is not an inventory host.'
     quiet: true
   loop: '{{ stable_peers }}'
+
+# The peer-link transports other nodes dial this one with. It runs only
+# those inbounds. A dialing node's peer_link.transport comes from hostvars,
+# which hold its inventory values but not role defaults, so an unset one is
+# the role default, read from defaults/main.yml.
+- name: Find the transports peers dial this node with
+  ansible.builtin.set_fact:
+    peer_link_inbounds: >-
+      {%- set _default = (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).peer_link.transport -%}
+      {%- set result = [] -%}
+      {%- for host in groups['all'] if inventory_hostname in (hostvars[host].peers | default([])) -%}
+        {%- set _ = result.append((hostvars[host].peer_link | default({})).transport | default(_default)) -%}
+      {%- endfor -%}
+      {{ result | unique | sort }}

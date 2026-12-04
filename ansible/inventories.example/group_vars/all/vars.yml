@@ -5,9 +5,6 @@ image_tags:
 log:
   level: 'warn'
 
-hysteria2:
-  port: 8443
-
 awg:
   port: 443
   jc: 2

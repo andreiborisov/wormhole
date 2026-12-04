@@ -38,7 +38,9 @@ awg_tun:
 awg_tcp_redirect:
   enabled: true
   port: 7891
-# Rate (Mbit/s) this node asks its Hysteria2 peers to send at. A non-zero
+# Hysteria2, only with peer_link.transport: hysteria2. port is the UDP port
+# of the inbound a node runs when a peer dials it that way. down_mbps is the
+# rate (Mbit/s) this node asks its Hysteria2 peers to send at. A non-zero
 # value makes the peer use Brutal at that fixed rate instead of BBR. BBRv1
 # ignores loss: when a single-vCPU receiver fell behind, 70-80% of the QUIC
 # was lost and the peer re-sent 3.5-4.6x the goodput. Brutal never backs off
@@ -46,12 +48,14 @@ awg_tcp_redirect:
 # (AWG clients share the vCPU), not to the raw link speed, and leave
 # headroom. On 1-vCPU dev nodes the ceiling was 600 both ways while the link
 # carried >1.5 Gbit/s (800 added only overhead; 2000 collapsed throughput to
-# BBR levels), so they run 500. 0 keeps BBR. Upload keeps BBR.
+# BBR levels), so 500 left headroom. 0 keeps BBR. Upload keeps BBR.
 hysteria2:
+  port: 8443
   down_mbps: 0
 # How this node reaches its peers: the protocol of its peer-<peer> sing-box
-# outbounds. Every node accepts both, AnyTLS on peer_link.port (TCP) and
-# Hysteria2 on hysteria2.port (UDP), so each host can switch on its own.
+# outbounds. A node runs only the inbounds its peers dial it with: AnyTLS on
+# peer_link.port (TCP), Hysteria2 on hysteria2.port (UDP). Switching a host's
+# transport therefore needs a run on its peers too, so run them together.
 #   anytls     AnyTLS over TCP with Reality. The kernel does TCP (TSO/GRO,
 #              no per-packet QUIC in Go), so on single-vCPU dev nodes the
 #              entry's sing-box used 8-12% CPU instead of 35-46%, and an AWG

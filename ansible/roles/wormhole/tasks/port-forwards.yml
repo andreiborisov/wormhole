@@ -42,10 +42,14 @@
           {'port': ansible_port | default(22) | int, 'label': 'ssh'},
           {'port': awg.port | int, 'label': 'AmneziaWG'},
           {'port': wg.port | int, 'label': 'WireGuard'},
-          {'port': hysteria2.port | int, 'label': 'Hysteria2'},
-          {'port': peer_link.port | int, 'label': 'the AnyTLS peer link'},
           {'port': vless.port | int, 'label': 'VLESS'}
         ] -%}
+        {%- if 'hysteria2' in peer_link_inbounds -%}
+          {%- set _ = result.append({'port': hysteria2.port | int, 'label': 'Hysteria2'}) -%}
+        {%- endif -%}
+        {%- if 'anytls' in peer_link_inbounds -%}
+          {%- set _ = result.append({'port': peer_link.port | int, 'label': 'the AnyTLS peer link'}) -%}
+        {%- endif -%}
         {%- if awg_tcp_redirect.enabled -%}
           {%- set _ = result.append({'port': awg_tcp_redirect.port | int, 'label': 'the AWG TCP redirect'}) -%}
         {%- endif -%}
