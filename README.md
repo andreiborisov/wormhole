@@ -210,10 +210,10 @@ ru:
   port_forwards:
     - user: andrei
       device: slate # an AWG device of that user
+      policy: direct # required: the device's direct (auto/direct) or full (strict/full) key
       ports: [51413] # same port on the device; ranges like '6881-6889' work too
       # protocols: [tcp, udp] # default
       # via: ru               # node the device's tunnel enters; default: this host
-      # policy: direct        # the device's direct (auto/direct) or full (strict/full) key
       # exit: fr              # that key's exit; required when the via node has several peers
 ```
 

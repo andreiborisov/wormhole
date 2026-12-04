@@ -14,7 +14,7 @@
  *
  * Payload:
  *   host           this host (the public node)
- *   forwards       [{user, device, ports, protocols?, via?, policy?, exit?}]
+ *   forwards       [{user, device, policy, ports, protocols?, via?, exit?}]
  *   hosts          inventory host names
  *   user_devices   {user: {devices: [...]}}
  *   nodes          {via: {users, peers, profiles: [{user, device, policy,
@@ -86,7 +86,12 @@ function normalizeForward(raw, index, input) {
     )
   }
 
-  const policy = raw.policy === undefined ? 'direct' : String(raw.policy)
+  if (raw.policy === undefined) {
+    fail(
+      `${label}: set policy to direct (the auto/direct key) or full (the strict/full key)`,
+    )
+  }
+  const policy = String(raw.policy)
   if (!POLICIES.includes(policy)) {
     fail(`${label}: policy must be ${POLICIES.join(' or ')}, got ${policy}`)
   }
@@ -284,8 +289,13 @@ export function selfCheck() {
       { port: 51948, label: 'link-fr' },
     ],
   }
+  // Most cases are about other fields: default their policy to direct here.
   const run = (forwards, overrides = {}) =>
-    resolvePortForwards({ ...base, ...overrides, forwards })
+    resolvePortForwards({
+      ...base,
+      ...overrides,
+      forwards: forwards.map((f) => ({ policy: 'direct', ...f })),
+    })
 
   assert(run([]).targets.length === 0, 'no forwards resolve to nothing')
 
@@ -316,6 +326,17 @@ export function selfCheck() {
       },
     ]).targets[0].ip === '10.1.1.11',
     'policy picks the full key',
+  )
+  throws(
+    () =>
+      resolvePortForwards({
+        ...base,
+        forwards: [
+          { user: 'andrei', device: 'ipad', exit: 'fr', ports: [51413] },
+        ],
+      }),
+    /set policy/,
+    'policy has no default',
   )
   throws(
     () => run([{ user: 'andrei', device: 'ipad', ports: [51413] }]),

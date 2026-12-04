@@ -73,10 +73,10 @@ links: []
 # tunnel enters (`via`). See README "Port forwarding".
 #   - user: andrei
 #     device: slate
+#     policy: direct          # required: direct (auto/direct key) or full (strict/full key)
 #     ports: [51413]          # same port on the device; '6881-6889' ranges
 #     protocols: [tcp, udp]   # default
 #     via: ru                 # default: this host
-#     policy: direct          # default; or full
 #     exit: eu                # default: the via node's only peer
 port_forwards: []
 wg:
