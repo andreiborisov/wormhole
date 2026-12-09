@@ -1,0 +1,8 @@
+{
+  "rules": [
+    {
+      "domain_suffix": ["bricklink.com", "lego.com"]
+    }
+  ],
+  "version": 4
+}

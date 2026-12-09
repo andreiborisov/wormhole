@@ -81,7 +81,6 @@ amazon.com
 amazon.co.jp
 amazon.co.uk
 amazon.de
-bricklink.com
 ebay.com
 ebaydesc.com
 ebayimg.com
@@ -89,6 +88,8 @@ etsy.com
 g2a.com
 ikea.com
 kickstarter.com
+bricklink.com
+lego.com
 nike.com
 uniqlo.com
 vegetology.com
