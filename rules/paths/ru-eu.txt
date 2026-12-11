@@ -35,6 +35,11 @@ github.io
 linear.app
 planetscale.com
 tmdb.org
+lidarr.audio
+prowlarr.com
+radarr.video
+servarr.com
+sonarr.tv
 scdn.co
 spotify.com
 spotifycdn.com

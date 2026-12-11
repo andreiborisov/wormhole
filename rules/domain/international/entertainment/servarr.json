@@ -1,0 +1,14 @@
+{
+  "version": 4,
+  "rules": [
+    {
+      "domain_suffix": [
+        "lidarr.audio",
+        "prowlarr.com",
+        "radarr.video",
+        "servarr.com",
+        "sonarr.tv"
+      ]
+    }
+  ]
+}
