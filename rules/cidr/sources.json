@@ -2,9 +2,17 @@
   "sets": [
     {
       "path": "international/infrastructure/cloudflare",
-      "source": "json-paths",
-      "url": "https://api.cloudflare.com/client/v4/ips",
-      "paths": ["result.ipv4_cidrs", "result.ipv6_cidrs"]
+      "sources": [
+        {
+          "source": "json-paths",
+          "url": "https://api.cloudflare.com/client/v4/ips",
+          "paths": ["result.ipv4_cidrs", "result.ipv6_cidrs"]
+        },
+        {
+          "source": "arin-org",
+          "url": "https://whois.arin.net/rest/org/CLOUD14/nets"
+        }
+      ]
     },
     {
       "path": "international/infrastructure/amazon/cloudfront",
