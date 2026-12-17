@@ -203,7 +203,7 @@ const reservedCidrs = [
 
 // A route cost counts single IPv4 addresses, but /48 networks (one site) for
 // IPv6.
-export const routeCostUnit = { 4: 1n, 6: 1n << 80n }
+const routeCostUnit = { 4: 1n, 6: 1n << 80n }
 
 /**
  * Merge CIDRs and join neighbours into larger blocks even when that takes in
@@ -268,6 +268,11 @@ function joinBlocks(blocks, start, hostBits, { cost, barred }) {
 
 function countBlocks(blocks) {
   return blocks.reduce((sum, { start, end }) => sum + end - start + 1n, 0n)
+}
+
+/** The IPv4 CIDRs of a mixed list. */
+export function ipv4Cidrs(values) {
+  return values.filter((cidr) => !cidr.includes(':'))
 }
 
 /** Distinct addresses the CIDRs of one IP version cover. */

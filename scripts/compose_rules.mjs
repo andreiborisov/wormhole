@@ -6,11 +6,12 @@
  * A selector matches that path and everything nested under it, on both trees.
  *
  * `advertise_cidrs` is what clients and Tailscale route to the node: the
- * included CIDRs, less the sets in `route_exclude`, compressed at the
+ * included IPv4 CIDRs, less the sets in `route_exclude`, compressed at the
  * profile's `route_cost` (see cidr.mjs), so it also covers some addresses
- * nobody listed. `include_cidrs` and the other lists stay complete and exact:
- * they decide where the node sends what it catches, and GL.iNet routers match
- * them.
+ * nobody listed. It has no IPv6: the nodes' DNS answers no AAAA query and
+ * WireGuard clients have no IPv6 address. `include_cidrs` and the other lists
+ * stay complete and exact: they decide where the node sends what it catches,
+ * and GL.iNet routers match their IPv4 part.
  *
  *   node scripts/compose_rules.mjs --profile ru
  *   node scripts/compose_rules.mjs --profile ru --include ru --exclude international/social
@@ -28,13 +29,18 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { compressCidrs, countAddresses, mergeCidrs } from './cidr.mjs'
+import {
+  compressCidrs,
+  countAddresses,
+  ipv4Cidrs,
+  mergeCidrs,
+} from './cidr.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const defaultRulesDir = join(__dirname, '..', 'rules')
 // An iOS tunnel is reported to run out of memory somewhere between 1,024 and
-// this many routes. Split clients also get the two FakeIP ranges and the
-// tunnel's own subnet.
+// this many routes. Split clients also get the FakeIP range, the tunnel's own
+// subnet and the route that blocks IPv6.
 const maxClientRoutes = 2048
 const fixedClientRoutes = 3
 
@@ -255,7 +261,7 @@ export function composeRules({
     always_direct_names,
     route_excluded_names,
     domain_sets: includedSets.domain_sets,
-    advertise_cidrs: compressCidrs(routedSets.cidrs, {
+    advertise_cidrs: compressCidrs(ipv4Cidrs(routedSets.cidrs), {
       routeCost: profile.route_cost,
       avoid,
     }),
@@ -437,18 +443,18 @@ export function selfCheck(rulesDir = defaultRulesDir) {
       JSON.stringify(routed.advertise_cidrs),
     'route_exclude sets add no routes',
   )
-  for (const version of [4, 6]) {
-    assert(
-      countAddresses(ru.advertise_cidrs, version) ===
-        countAddresses(
-          [...ru.advertise_cidrs, ...routed.include_cidrs],
-          version,
-        ),
-      `ru routes cover every routed IPv${version} CIDR`,
-    )
-  }
   assert(
-    ru.advertise_cidrs.length < mergeCidrs(routed.include_cidrs).length,
+    countAddresses(ru.advertise_cidrs, 4) ===
+      countAddresses([...ru.advertise_cidrs, ...routed.include_cidrs], 4),
+    'ru routes cover every routed IPv4 CIDR',
+  )
+  assert(
+    ipv4Cidrs(ru.advertise_cidrs).length === ru.advertise_cidrs.length,
+    'ru routes have no IPv6',
+  )
+  assert(
+    ru.advertise_cidrs.length <
+      mergeCidrs(ipv4Cidrs(routed.include_cidrs)).length,
     'ru routes are compressed',
   )
   assert(

@@ -10,8 +10,8 @@
  *                                       then include CIDRs
  *   {entry}-{exit}-always-direct.txt  — always_direct domains, then CIDRs
  *
- * CIDRs are the exact ones, not the compressed routes clients get: a router
- * matches this list in an ipset, which has room for tens of thousands.
+ * CIDRs are the exact IPv4 ones, not the compressed routes clients get: a
+ * router matches this list in an ipset, which has room for tens of thousands.
  *
  * Hop vs local-exit is sing-box dest policy, not these files. always_direct
  * is ISP-only on the router and is not mixed into the include catch.
@@ -30,6 +30,7 @@ import {
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse as parseYaml } from 'yaml'
+import { ipv4Cidrs } from './cidr.mjs'
 import { composeRules, defaultRulesDir } from './compose_rules.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -129,11 +130,11 @@ export function pathTxts(pathInfo, rulesDir = defaultRulesDir) {
   const includeLines = [
     ...composed.domain_suffixes,
     ...pathInfo.localDomains,
-    ...composed.include_cidrs,
+    ...ipv4Cidrs(composed.include_cidrs),
   ]
   const alwaysDirectLines = [
     ...composed.always_direct_domain_suffixes,
-    ...composed.always_direct_cidrs,
+    ...ipv4Cidrs(composed.always_direct_cidrs),
   ]
   return [
     {
@@ -223,8 +224,8 @@ export function selfCheck(rulesDir = defaultRulesDir) {
     rulesDir,
   })
   assert(
-    ruTxts[0].text.endsWith(`\n${exactCidrs.join('\n')}\n`),
-    'include catch has the exact CIDRs',
+    ruTxts[0].text.endsWith(`\n${ipv4Cidrs(exactCidrs).join('\n')}\n`),
+    'include catch has the exact IPv4 CIDRs',
   )
   assert(
     ruTxts[1].text.includes('gosuslugi.ru\n'),

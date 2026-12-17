@@ -1,5 +1,5 @@
 {
-  "route_cost": { "ipv4": 8192, "ipv6": 16384 },
+  "route_cost": { "ipv4": 8192 },
   "route_exclude": [
     "international/infrastructure/clouvider",
     "international/infrastructure/contabo",
