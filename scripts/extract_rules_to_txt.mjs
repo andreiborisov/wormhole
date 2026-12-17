@@ -73,6 +73,9 @@ export function loadInventoryHosts(inventoryFile) {
 
 export function inventoryPaths(inventoryFile) {
   const hosts = loadInventoryHosts(inventoryFile)
+  const nodes = Object.values(hosts)
+    .map((vars) => vars?.ansible_host)
+    .filter(Boolean)
   const paths = []
   for (const [entry, vars] of Object.entries(hosts)) {
     if (!vars || typeof vars !== 'object') continue
@@ -97,6 +100,7 @@ export function inventoryPaths(inventoryFile) {
         exclude: asStringList(vars.rules?.exclude),
         direct: asStringList(vars.rules?.direct),
         always_direct: asStringList(vars.rules?.always_direct),
+        avoid: nodes,
         localDomains: asStringList(exitVars.dns?.local_domains),
       })
     }
@@ -120,6 +124,7 @@ export function pathTxts(pathInfo, rulesDir = defaultRulesDir) {
     exclude: pathInfo.exclude,
     direct: pathInfo.direct,
     always_direct: pathInfo.always_direct,
+    avoid: pathInfo.avoid,
     rulesDir,
   })
   const outDir = join(rulesDir, 'paths')

@@ -94,7 +94,7 @@ Missing `rules.profile` fails the playbook.
 
 **Domains** in `include` are a sing-box rule-set compiled on the Ansible controller (`profile.srs`). They FakeIP-hijack DNS. Include dest (`include.srs`: domains **or** CIDRs) hairpins to the peer. Direct dest (`direct.srs`) local-exits, but only for auto/direct clients — and **before** include, because `direct ⊂ include`. `always_direct` stays real-IP DNS; hop-policy sources sniff non-FakeIP dests and local-exit `always_direct.srs` (auto/direct are not sniffed). Edit a file under `rules/domain/ru/` or `rules/domain/international/`, then re-run the playbook.
 
-**CIDRs** in `include` are composed at deploy time into Tailscale `advertise_routes`, split-mode WireGuard / AmneziaWG `AllowedIPs`, and dest rule-sets (orthogonal to FakeIP/domain matches). Edit a file under `rules/cidr/` (same relative path as the matching domain set when both exist), then re-run the playbook. A GitHub refresh of JSON does not update advertised routes.
+**CIDRs** in `include` are composed at deploy time into Tailscale `advertise_routes`, split-mode WireGuard / AmneziaWG `AllowedIPs`, and dest rule-sets (orthogonal to FakeIP/domain matches). The first two are compressed with loss (see [Route compression](#route-compression)). Edit a file under `rules/cidr/` (same relative path as the matching domain set when both exist), then re-run the playbook. A GitHub refresh of JSON does not update advertised routes.
 
 Upstream CIDR lists are defined in `rules/cidr/sources.json`. Refresh the compressed JSON locally, or via the daily GitHub Action. GL.iNet `.txt` maps are local-only (`extract_rules_to_txt.mjs`). These endpoints are public; do not commit `.env` or secrets. The Node script is the source of truth; `act` checks the workflow wrapper. `--bind` keeps generated JSON on the host. Apple Silicon may need `--container-architecture linux/arm64`. Fetch needs network (`act`'s default Docker network is enough).
 
@@ -107,6 +107,30 @@ node scripts/extract_rules_to_txt.mjs   # writes rules/paths/<entry>-<exit>.txt 
 node scripts/update_cidr_rules.mjs
 act workflow_dispatch -W .github/workflows/update-cidr-rules.yml --bind
 ```
+
+#### Route compression
+
+The big hosting sets (OVH, DigitalOcean, CloudFront) add up to about 1,670 ranges, many of them lone /24s. sing-box handles that in a rule-set, but every client has to install one route per range, and an iOS tunnel has been [reported](https://developer.apple.com/forums/thread/723156) to run out of memory somewhere between 1,024 and 2,048 routes. So the routes clients and Tailscale get (`AllowedIPs`, `advertise_routes`, GL.iNet `.txt`) are joined into larger blocks, which also take in some addresses no set lists.
+
+`route_cost` in `rules/profiles/<name>.json` sets how much: ranges are joined when that adds at most this much space per route saved, in addresses for `ipv4` and /48s for `ipv6`. Left out or `0`, only exact merging is done. For the same number of routes, no other list adds less space. Joining never takes in private, CGNAT, FakeIP or other reserved space, or an inventory host's `ansible_host`.
+
+| `ipv4` cost | IPv4 routes | Added addresses  | Of those registered in Russia |
+| ----------- | ----------- | ---------------- | ----------------------------- |
+| 0           | 1,483       | 0                | 0                             |
+| 1,024       | 1,156       | 0.09M (0.5%)     | 0                             |
+| 4,096       | 1,096       | 0.24M (1.5%)     | 0                             |
+| **8,192**   | **1,028**   | **0.74M (4.6%)** | **1,536**                     |
+| 16,384      | 971         | 1.60M (10%)      | 1,536                         |
+| 32,768      | 877         | 4.31M (27%)      | 38,656                        |
+| 65,536      | 798         | 8.60M (54%)      | 56,576                        |
+
+Measured on 2026-12-17. Past 8,192 each route saved costs far more space. IPv6 at 4,096 goes from 171 routes to 53 and adds 1.1%. Compare again after the lists change:
+
+```fish
+node scripts/compare_route_costs.mjs --profile ru --country ru
+```
+
+Only the catch is widened. The dest rule-sets (`include.srs`, `direct.srs`) keep the exact ranges, so an added address counts as unmatched: **auto** exits it at this node, **strict** and Tailscale send it to the peer. Tailscale drops routes nobody approved, so after a deploy that changes them, approve the new ones in the admin console unless `autoApprovers` covers them.
 
 Four AmneziaWG / WireGuard configs per entry-exit (`wormhole-{entry}-{exit}-{mode}.conf`). Catch (what can enter the tunnel) is independent of dest classification:
 
@@ -262,6 +286,8 @@ rules/
 
 scripts/
   compose_rules.mjs             # profile → include/direct/hop/always_direct; writes sing-box JSON
+  cidr.mjs                      # CIDR parsing, exact merging, lossy route compression
+  compare_route_costs.mjs       # routes left and space added at each route_cost
   assign_vpn_addresses.mjs      # deterministic AWG/WG subnets, FakeIP slices, node links; saved client IPs
   port_forwards.mjs             # validate port forwards, resolve them to device tunnel IPs
   pack_user_configs.mjs         # AES-256 zip per user config tree

@@ -64,6 +64,14 @@
     wormhole_compose_argv: "{{ wormhole_compose_argv + ['--always-direct=' ~ item] }}"
   loop: '{{ rules.always_direct | default([]) }}'
 
+# Compressed routes also cover addresses no set lists. Never a node's own: a
+# client would then send its tunnel's packets into the tunnel.
+- name: Keep node addresses out of compressed routes
+  ansible.builtin.set_fact:
+    wormhole_compose_argv: "{{ wormhole_compose_argv + ['--avoid=' ~ hostvars[item].ansible_host] }}"
+  loop: "{{ groups['all'] }}"
+  when: hostvars[item].ansible_host is defined
+
 - name: Compose rule sets
   ansible.builtin.command:
     argv: "{{ wormhole_compose_argv }}"

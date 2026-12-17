@@ -1,4 +1,5 @@
 {
+  "route_cost": { "ipv4": 8192, "ipv6": 4096 },
   "include": ["international"],
   "exclude": [],
   "direct": [

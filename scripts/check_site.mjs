@@ -791,7 +791,7 @@ try {
     die(err.message)
   }
 
-  const parsedCidrs = [...composed.advertise_cidrs, fakeIpCidr]
+  const parsedCidrs = [...composed.include_cidrs, fakeIpCidr]
     .map(parseCidr)
     .filter(Boolean)
 

@@ -5,6 +5,11 @@
  * Set names are paths under rules/domain/ and rules/cidr/ without .json.
  * A selector matches that path and everything nested under it, on both trees.
  *
+ * `advertise_cidrs` is what clients and Tailscale route to the node: the
+ * included CIDRs, compressed at the profile's `route_cost` (see cidr.mjs), so
+ * it also covers some addresses nobody listed. `include_cidrs` and the other
+ * lists stay exact: they decide where the node sends what it catches.
+ *
  *   node scripts/compose_rules.mjs --profile ru
  *   node scripts/compose_rules.mjs --profile ru --include ru --exclude international/social
  *   node scripts/compose_rules.mjs --profile ru --write-ruleset /tmp/profile.json
@@ -21,6 +26,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { compressCidrs, countAddresses, mergeCidrs } from './cidr.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const defaultRulesDir = join(__dirname, '..', 'rules')
@@ -127,7 +133,7 @@ export function expandSelectors(selectors, catalog) {
 
 function collectNamedSets(names, catalog, rulesDir) {
   const domain_sets = []
-  const advertise_cidrs = []
+  const cidrs = []
   const domain_suffixes = []
 
   for (const name of names) {
@@ -145,14 +151,14 @@ function collectNamedSets(names, catalog, rulesDir) {
     }
     if (entry.cidr) {
       const path = join(rulesDir, entry.cidr)
-      advertise_cidrs.push(...collectFromSetFile(path).cidrs)
+      cidrs.push(...collectFromSetFile(path).cidrs)
     }
   }
 
   return {
     names,
     domain_sets,
-    advertise_cidrs: unique(advertise_cidrs),
+    cidrs: unique(cidrs),
     domain_suffixes: unique(domain_suffixes),
   }
 }
@@ -164,6 +170,7 @@ export function composeRules({
   exclude = [],
   direct = [],
   always_direct = [],
+  avoid = [],
 } = {}) {
   if (!profileName) {
     throw new Error('profile is required')
@@ -221,14 +228,18 @@ export function composeRules({
     hop_names,
     always_direct_names,
     domain_sets: includedSets.domain_sets,
-    advertise_cidrs: includedSets.advertise_cidrs,
+    advertise_cidrs: compressCidrs(includedSets.cidrs, {
+      routeCost: profile.route_cost,
+      avoid,
+    }),
+    include_cidrs: includedSets.cidrs,
     domain_suffixes: includedSets.domain_suffixes,
     direct_domain_suffixes: directSets.domain_suffixes,
-    direct_cidrs: directSets.advertise_cidrs,
+    direct_cidrs: directSets.cidrs,
     hop_domain_suffixes: hopSets.domain_suffixes,
-    hop_cidrs: hopSets.advertise_cidrs,
+    hop_cidrs: hopSets.cidrs,
     always_direct_domain_suffixes: alwaysSets.domain_suffixes,
-    always_direct_cidrs: alwaysSets.advertise_cidrs,
+    always_direct_cidrs: alwaysSets.cidrs,
   }
 }
 
@@ -253,7 +264,7 @@ export function destRuleSet(suffixes = [], cidrs = []) {
 export function includeRuleSet(composed) {
   return destRuleSet(
     composed.domain_suffixes || [],
-    composed.advertise_cidrs || [],
+    composed.include_cidrs || [],
   )
 }
 
@@ -374,6 +385,48 @@ export function selfCheck(rulesDir = defaultRulesDir) {
   )
   assert(directRuleSet(nonRu).rules.length === 0, 'non-ru direct dest is empty')
 
+  for (const version of [4, 6]) {
+    assert(
+      countAddresses(ru.advertise_cidrs, version) ===
+        countAddresses([...ru.advertise_cidrs, ...ru.include_cidrs], version),
+      `ru routes cover every included IPv${version} CIDR`,
+    )
+  }
+  assert(
+    ru.advertise_cidrs.length < mergeCidrs(ru.include_cidrs).length,
+    'ru routes are compressed',
+  )
+  assert(
+    JSON.stringify(includeJson.rules[1].ip_cidr) ===
+      JSON.stringify(ru.include_cidrs),
+    'include dest keeps the exact CIDRs',
+  )
+
+  const routes = (cidrs, ipv4, avoid) =>
+    compressCidrs(cidrs, { routeCost: { ipv4 }, avoid }).join(' ')
+  const gappy = ['1.0.0.0/24', '1.0.2.0/24', '1.0.3.0/24', '9.9.9.0/24']
+  assert(
+    routes(gappy, 0) === '1.0.0.0/24 1.0.2.0/23 9.9.9.0/24',
+    'route cost 0 merges losslessly',
+  )
+  assert(
+    routes(gappy, 255) === routes(gappy, 0),
+    'a gap above the route cost stays open',
+  )
+  assert(
+    routes(gappy, 256) === '1.0.0.0/22 9.9.9.0/24',
+    'a gap within the route cost is filled',
+  )
+  assert(
+    routes(gappy, 256, ['1.0.1.7']) === routes(gappy, 0),
+    'a route never takes in an avoided address',
+  )
+  assert(
+    routes(['192.167.255.0/24', '192.169.0.0/24'], 2 ** 30) ===
+      '192.167.255.0/24 192.169.0.0/24',
+    'a route never takes in private space',
+  )
+
   const emptyHop = destRuleSet([], [])
   assert(emptyHop.rules.length === 0, 'empty dest ruleset has no rules')
 
@@ -399,6 +452,7 @@ function parseArgs(argv) {
     exclude: [],
     direct: [],
     always_direct: [],
+    avoid: [],
     writeRuleset: null,
     writeIncludeRuleset: null,
     writeDirectRuleset: null,
@@ -469,6 +523,12 @@ function parseArgs(argv) {
       i = taken.i
       continue
     }
+    if (arg === '--avoid' || arg.startsWith('--avoid=')) {
+      const taken = takeArg(arg, '--avoid', argv, i)
+      if (taken.value) opts.avoid.push(taken.value)
+      i = taken.i
+      continue
+    }
     if (arg === '--self-check') {
       opts.selfCheck = true
       continue
@@ -489,7 +549,7 @@ function isCli() {
 }
 
 const USAGE =
-  'Usage: node scripts/compose_rules.mjs --profile <ru|non-ru> [--include path] [--exclude path] [--direct path] [--always-direct path] [--write-ruleset path] [--write-include-ruleset path] [--write-direct-ruleset path] [--write-always-direct-ruleset path]\n' +
+  'Usage: node scripts/compose_rules.mjs --profile <ru|non-ru> [--include path] [--exclude path] [--direct path] [--always-direct path] [--avoid address] [--write-ruleset path] [--write-include-ruleset path] [--write-direct-ruleset path] [--write-always-direct-ruleset path]\n' +
   '       node scripts/compose_rules.mjs --self-check\n'
 
 if (isCli()) {
@@ -510,6 +570,7 @@ if (isCli()) {
       exclude: opts.exclude,
       direct: opts.direct,
       always_direct: opts.always_direct,
+      avoid: opts.avoid,
     })
     if (opts.writeRuleset) {
       writeFileSync(
