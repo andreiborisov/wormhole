@@ -10,6 +10,9 @@
  *                                       then include CIDRs
  *   {entry}-{exit}-always-direct.txt  — always_direct domains, then CIDRs
  *
+ * CIDRs are the exact ones, not the compressed routes clients get: a router
+ * matches this list in an ipset, which has room for tens of thousands.
+ *
  * Hop vs local-exit is sing-box dest policy, not these files. always_direct
  * is ISP-only on the router and is not mixed into the include catch.
  *
@@ -73,9 +76,6 @@ export function loadInventoryHosts(inventoryFile) {
 
 export function inventoryPaths(inventoryFile) {
   const hosts = loadInventoryHosts(inventoryFile)
-  const nodes = Object.values(hosts)
-    .map((vars) => vars?.ansible_host)
-    .filter(Boolean)
   const paths = []
   for (const [entry, vars] of Object.entries(hosts)) {
     if (!vars || typeof vars !== 'object') continue
@@ -100,7 +100,6 @@ export function inventoryPaths(inventoryFile) {
         exclude: asStringList(vars.rules?.exclude),
         direct: asStringList(vars.rules?.direct),
         always_direct: asStringList(vars.rules?.always_direct),
-        avoid: nodes,
         localDomains: asStringList(exitVars.dns?.local_domains),
       })
     }
@@ -124,14 +123,13 @@ export function pathTxts(pathInfo, rulesDir = defaultRulesDir) {
     exclude: pathInfo.exclude,
     direct: pathInfo.direct,
     always_direct: pathInfo.always_direct,
-    avoid: pathInfo.avoid,
     rulesDir,
   })
   const outDir = join(rulesDir, 'paths')
   const includeLines = [
     ...composed.domain_suffixes,
     ...pathInfo.localDomains,
-    ...composed.advertise_cidrs,
+    ...composed.include_cidrs,
   ]
   const alwaysDirectLines = [
     ...composed.always_direct_domain_suffixes,
@@ -219,6 +217,14 @@ export function selfCheck(rulesDir = defaultRulesDir) {
     ruTxts[0].text.includes('youtube.com\n') ||
       ruTxts[0].text.includes('github.com\n'),
     'ru include catch has include domains',
+  )
+  const { include_cidrs: exactCidrs } = composeRules({
+    profile: 'ru',
+    rulesDir,
+  })
+  assert(
+    ruTxts[0].text.endsWith(`\n${exactCidrs.join('\n')}\n`),
+    'include catch has the exact CIDRs',
   )
   assert(
     ruTxts[1].text.includes('gosuslugi.ru\n'),

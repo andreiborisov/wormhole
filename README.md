@@ -110,7 +110,7 @@ act workflow_dispatch -W .github/workflows/update-cidr-rules.yml --bind
 
 #### Route compression
 
-The big hosting sets (OVH, DigitalOcean, CloudFront) add up to about 1,670 ranges, many of them lone /24s. sing-box handles that in a rule-set, but every client has to install one route per range, and an iOS tunnel has been [reported](https://developer.apple.com/forums/thread/723156) to run out of memory somewhere between 1,024 and 2,048 routes. So the routes clients and Tailscale get (`AllowedIPs`, `advertise_routes`, GL.iNet `.txt`) are joined into larger blocks, which also take in some addresses no set lists.
+The big hosting sets (OVH, DigitalOcean, CloudFront) add up to about 1,670 ranges, many of them lone /24s. sing-box handles that in a rule-set, but every client has to install one route per range, and an iOS tunnel has been [reported](https://developer.apple.com/forums/thread/723156) to run out of memory somewhere between 1,024 and 2,048 routes. So the routes clients and Tailscale get (`AllowedIPs`, `advertise_routes`) are joined into larger blocks, which also take in some addresses no set lists.
 
 `route_cost` in `rules/profiles/<name>.json` sets how much: ranges are joined when that adds at most this much space per route saved, in addresses for `ipv4` and /48s for `ipv6`. Left out or `0`, only exact merging is done. For the same number of routes, no other list adds less space. Joining never takes in private, CGNAT, FakeIP or other reserved space, or an inventory host's `ansible_host`.
 
@@ -130,7 +130,9 @@ Measured on 2026-12-17. Past 8,192 each route saved costs far more space. IPv6 a
 node scripts/compare_route_costs.mjs --profile ru --country ru
 ```
 
-Only the catch is widened. The dest rule-sets (`include.srs`, `direct.srs`) keep the exact ranges, so an added address counts as unmatched: **auto** exits it at this node, **strict** and Tailscale send it to the peer. Tailscale drops routes nobody approved, so after a deploy that changes them, approve the new ones in the admin console unless `autoApprovers` covers them.
+GL.iNet `.txt` lists keep the exact ranges: the router matches them in an ipset, [reportedly](https://github.com/kolaqsq/glinet-geo-lists) with room for 65,536 entries per IP family.
+
+Only the routes are widened. The dest rule-sets (`include.srs`, `direct.srs`) keep the exact ranges, so an added address counts as unmatched: **auto** exits it at this node, **strict** and Tailscale send it to the peer. Tailscale drops routes nobody approved, so after a deploy that changes them, approve the new ones in the admin console unless `autoApprovers` covers them.
 
 Four AmneziaWG / WireGuard configs per entry-exit (`wormhole-{entry}-{exit}-{mode}.conf`). Catch (what can enter the tunnel) is independent of dest classification:
 

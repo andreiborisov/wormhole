@@ -8,7 +8,8 @@
  * `advertise_cidrs` is what clients and Tailscale route to the node: the
  * included CIDRs, compressed at the profile's `route_cost` (see cidr.mjs), so
  * it also covers some addresses nobody listed. `include_cidrs` and the other
- * lists stay exact: they decide where the node sends what it catches.
+ * lists stay exact: they decide where the node sends what it catches, and
+ * GL.iNet routers match them.
  *
  *   node scripts/compose_rules.mjs --profile ru
  *   node scripts/compose_rules.mjs --profile ru --include ru --exclude international/social
