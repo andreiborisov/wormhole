@@ -50,6 +50,12 @@
       "paths": ["pages"]
     },
     {
+      "path": "international/infrastructure/ovh",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS16276",
+      "paths": ["data.prefixes"]
+    },
+    {
       "path": "international/infrastructure/shopify",
       "source": "arin-org",
       "url": "https://whois.arin.net/rest/org/SHOPI-1/nets"
