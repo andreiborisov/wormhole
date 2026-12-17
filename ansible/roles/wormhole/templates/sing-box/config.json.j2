@@ -4,7 +4,7 @@
 {# --- DNS/rule sources and advertised prefixes --- #}
 {%- set _rules_ip_cidrs = wormhole_composed.advertise_cidrs | default([]) -%}
 {%- set _has_profile_ruleset = (wormhole_composed.domain_suffixes | default([])) | length > 0 -%}
-{%- set _has_include_dest = ((wormhole_composed.domain_suffixes | default([])) | length > 0) or ((wormhole_composed.advertise_cidrs | default([])) | length > 0) -%}
+{%- set _has_include_dest = ((wormhole_composed.domain_suffixes | default([])) | length > 0) or ((wormhole_composed.include_cidrs | default([])) | length > 0) -%}
 {%- set _has_direct_dest = ((wormhole_composed.direct_domain_suffixes | default([])) | length > 0) or ((wormhole_composed.direct_cidrs | default([])) | length > 0) -%}
 {%- set _has_always_direct = ((wormhole_composed.always_direct_domain_suffixes | default([])) | length > 0) or ((wormhole_composed.always_direct_cidrs | default([])) | length > 0) -%}
 {%- set advertise_routes = [fakeip_inet4_range, fakeip_inet6_range] + _rules_ip_cidrs -%}

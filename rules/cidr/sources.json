@@ -27,6 +27,18 @@
       "service": "GLOBALACCELERATOR"
     },
     {
+      "path": "international/infrastructure/amazon/ec2",
+      "source": "aws-ip-ranges",
+      "url": "https://ip-ranges.amazonaws.com/ip-ranges.json",
+      "service": "EC2"
+    },
+    {
+      "path": "international/infrastructure/amazon/s3",
+      "source": "aws-ip-ranges",
+      "url": "https://ip-ranges.amazonaws.com/ip-ranges.json",
+      "service": "S3"
+    },
+    {
       "path": "international/infrastructure/digitalocean",
       "source": "cidr-text",
       "url": "https://digitalocean.com/geo/google.csv"
@@ -53,6 +65,109 @@
       "path": "international/infrastructure/ovh",
       "source": "json-paths",
       "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS16276",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/hetzner",
+      "sources": [
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS24940",
+          "paths": ["data.prefixes"]
+        },
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS213230",
+          "paths": ["data.prefixes"]
+        },
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS212317",
+          "paths": ["data.prefixes"]
+        },
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS215859",
+          "paths": ["data.prefixes"]
+        }
+      ]
+    },
+    {
+      "path": "international/infrastructure/scaleway",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS12876",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/linode",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS63949",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/contabo",
+      "sources": [
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS51167",
+          "paths": ["data.prefixes"]
+        },
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS141995",
+          "paths": ["data.prefixes"]
+        }
+      ]
+    },
+    {
+      "path": "international/infrastructure/oracle",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS31898",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/hostpapa",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS36352",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/gthost",
+      "sources": [
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS63023",
+          "paths": ["data.prefixes"]
+        },
+        {
+          "source": "json-paths",
+          "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS62563",
+          "paths": ["data.prefixes"]
+        }
+      ]
+    },
+    {
+      "path": "international/infrastructure/buyvm",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS53667",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/clouvider",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS62240",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/glesys",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS42708",
+      "paths": ["data.prefixes"]
+    },
+    {
+      "path": "international/infrastructure/iomart",
+      "source": "json-paths",
+      "url": "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS20860",
       "paths": ["data.prefixes"]
     },
     {

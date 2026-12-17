@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Show what each `route_cost` would do to a profile's routes: how many are
- * left, and how much space they take in that no rule set lists. Use it to
- * pick `route_cost` in rules/profiles/<name>.json.
+ * left, and how much space they take in that no routed set lists. Use it to
+ * pick `route_cost` in rules/profiles/<name>.json. Sets in its
+ * `route_exclude` get no routes, so they are left out here too.
  *
  * --country also counts how much of the added space is registered in a
  * country (RIPEstat), e.g. ru for services that should stay off the VPN.
@@ -39,8 +40,13 @@ if (!opts.profile) {
   process.exit(1)
 }
 
-const { include_cidrs: listed } = composeRules({ profile: opts.profile })
-const current = loadProfile(opts.profile).route_cost || {}
+const { route_cost: current = {}, route_exclude: exclude } = loadProfile(
+  opts.profile,
+)
+const { include_cidrs: listed } = composeRules({
+  profile: opts.profile,
+  exclude,
+})
 const country = opts.country ? await countryCidrs(opts.country) : null
 
 for (const version of [4, 6]) {

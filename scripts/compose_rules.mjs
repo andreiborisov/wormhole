@@ -6,10 +6,11 @@
  * A selector matches that path and everything nested under it, on both trees.
  *
  * `advertise_cidrs` is what clients and Tailscale route to the node: the
- * included CIDRs, compressed at the profile's `route_cost` (see cidr.mjs), so
- * it also covers some addresses nobody listed. `include_cidrs` and the other
- * lists stay exact: they decide where the node sends what it catches, and
- * GL.iNet routers match them.
+ * included CIDRs, less the sets in `route_exclude`, compressed at the
+ * profile's `route_cost` (see cidr.mjs), so it also covers some addresses
+ * nobody listed. `include_cidrs` and the other lists stay complete and exact:
+ * they decide where the node sends what it catches, and GL.iNet routers match
+ * them.
  *
  *   node scripts/compose_rules.mjs --profile ru
  *   node scripts/compose_rules.mjs --profile ru --include ru --exclude international/social
@@ -31,6 +32,11 @@ import { compressCidrs, countAddresses, mergeCidrs } from './cidr.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const defaultRulesDir = join(__dirname, '..', 'rules')
+// An iOS tunnel is reported to run out of memory somewhere between 1,024 and
+// this many routes. Split clients also get the two FakeIP ranges and the
+// tunnel's own subnet.
+const maxClientRoutes = 2048
+const fixedClientRoutes = 3
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'))
@@ -171,6 +177,7 @@ export function composeRules({
   exclude = [],
   direct = [],
   always_direct = [],
+  route_exclude = [],
   avoid = [],
 } = {}) {
   if (!profileName) {
@@ -217,7 +224,25 @@ export function composeRules({
 
   const hop_names = names.filter((name) => !direct_names.includes(name))
 
+  const routeExcludeSelectors = unique([
+    ...(profile.route_exclude || []),
+    ...route_exclude,
+  ])
+  const route_excluded_names = expandSelectors(
+    routeExcludeSelectors,
+    catalog,
+  ).filter((name) => !dropped.has(name))
+  for (const name of route_excluded_names) {
+    if (!nameSet.has(name)) {
+      throw new Error(`route_exclude set not in include: ${name}`)
+    }
+  }
+  const routed_names = names.filter(
+    (name) => !route_excluded_names.includes(name),
+  )
+
   const includedSets = collectNamedSets(names, catalog, rulesDir)
+  const routedSets = collectNamedSets(routed_names, catalog, rulesDir)
   const directSets = collectNamedSets(direct_names, catalog, rulesDir)
   const hopSets = collectNamedSets(hop_names, catalog, rulesDir)
   const alwaysSets = collectNamedSets(always_direct_names, catalog, rulesDir)
@@ -228,8 +253,9 @@ export function composeRules({
     direct_names,
     hop_names,
     always_direct_names,
+    route_excluded_names,
     domain_sets: includedSets.domain_sets,
-    advertise_cidrs: compressCidrs(includedSets.cidrs, {
+    advertise_cidrs: compressCidrs(routedSets.cidrs, {
       routeCost: profile.route_cost,
       avoid,
     }),
@@ -386,16 +412,59 @@ export function selfCheck(rulesDir = defaultRulesDir) {
   )
   assert(directRuleSet(nonRu).rules.length === 0, 'non-ru direct dest is empty')
 
+  let routeExcludeOutsideFailed = false
+  try {
+    composeRules({
+      profile: 'non-ru',
+      route_exclude: ['international'],
+      rulesDir,
+    })
+  } catch (err) {
+    routeExcludeOutsideFailed = /route_exclude set not in include/.test(
+      err.message,
+    )
+  }
+  assert(routeExcludeOutsideFailed, 'route_exclude outside include must fail')
+
+  // Dropping the route_exclude sets altogether leaves exactly the routed ones.
+  const routed = composeRules({
+    profile: 'ru',
+    exclude: ru.route_excluded_names,
+    rulesDir,
+  })
+  assert(
+    JSON.stringify(ru.advertise_cidrs) ===
+      JSON.stringify(routed.advertise_cidrs),
+    'route_exclude sets add no routes',
+  )
   for (const version of [4, 6]) {
     assert(
       countAddresses(ru.advertise_cidrs, version) ===
-        countAddresses([...ru.advertise_cidrs, ...ru.include_cidrs], version),
-      `ru routes cover every included IPv${version} CIDR`,
+        countAddresses(
+          [...ru.advertise_cidrs, ...routed.include_cidrs],
+          version,
+        ),
+      `ru routes cover every routed IPv${version} CIDR`,
     )
   }
   assert(
-    ru.advertise_cidrs.length < mergeCidrs(ru.include_cidrs).length,
+    ru.advertise_cidrs.length < mergeCidrs(routed.include_cidrs).length,
     'ru routes are compressed',
+  )
+  assert(
+    ru.advertise_cidrs.length + fixedClientRoutes < maxClientRoutes,
+    `ru has ${ru.advertise_cidrs.length + fixedClientRoutes} client routes, not under ${maxClientRoutes}: add sets to route_exclude`,
+  )
+  const unrouted = composeRules({
+    profile: 'ru',
+    route_exclude: ['international'],
+    rulesDir,
+  })
+  assert(unrouted.advertise_cidrs.length === 0, 'route_exclude drops routes')
+  assert(
+    JSON.stringify([includeRuleSet(unrouted), directRuleSet(unrouted)]) ===
+      JSON.stringify([includeJson, directJson]),
+    'route_exclude leaves the dest rule-sets alone',
   )
   assert(
     JSON.stringify(includeJson.rules[1].ip_cidr) ===
@@ -453,6 +522,7 @@ function parseArgs(argv) {
     exclude: [],
     direct: [],
     always_direct: [],
+    route_exclude: [],
     avoid: [],
     writeRuleset: null,
     writeIncludeRuleset: null,
@@ -524,6 +594,12 @@ function parseArgs(argv) {
       i = taken.i
       continue
     }
+    if (arg === '--route-exclude' || arg.startsWith('--route-exclude=')) {
+      const taken = takeArg(arg, '--route-exclude', argv, i)
+      if (taken.value) opts.route_exclude.push(taken.value)
+      i = taken.i
+      continue
+    }
     if (arg === '--avoid' || arg.startsWith('--avoid=')) {
       const taken = takeArg(arg, '--avoid', argv, i)
       if (taken.value) opts.avoid.push(taken.value)
@@ -550,7 +626,7 @@ function isCli() {
 }
 
 const USAGE =
-  'Usage: node scripts/compose_rules.mjs --profile <ru|non-ru> [--include path] [--exclude path] [--direct path] [--always-direct path] [--avoid address] [--write-ruleset path] [--write-include-ruleset path] [--write-direct-ruleset path] [--write-always-direct-ruleset path]\n' +
+  'Usage: node scripts/compose_rules.mjs --profile <ru|non-ru> [--include path] [--exclude path] [--direct path] [--always-direct path] [--route-exclude path] [--avoid address] [--write-ruleset path] [--write-include-ruleset path] [--write-direct-ruleset path] [--write-always-direct-ruleset path]\n' +
   '       node scripts/compose_rules.mjs --self-check\n'
 
 if (isCli()) {
@@ -571,6 +647,7 @@ if (isCli()) {
       exclude: opts.exclude,
       direct: opts.direct,
       always_direct: opts.always_direct,
+      route_exclude: opts.route_exclude,
       avoid: opts.avoid,
     })
     if (opts.writeRuleset) {

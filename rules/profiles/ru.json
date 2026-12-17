@@ -1,5 +1,14 @@
 {
-  "route_cost": { "ipv4": 8192, "ipv6": 4096 },
+  "route_cost": { "ipv4": 8192, "ipv6": 16384 },
+  "route_exclude": [
+    "international/infrastructure/clouvider",
+    "international/infrastructure/contabo",
+    "international/infrastructure/glesys",
+    "international/infrastructure/gthost",
+    "international/infrastructure/hostpapa",
+    "international/infrastructure/iomart",
+    "international/infrastructure/oracle"
+  ],
   "include": ["international"],
   "exclude": [],
   "direct": [
